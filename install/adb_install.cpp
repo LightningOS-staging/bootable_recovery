@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2012 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -325,6 +326,7 @@ static void CreateMinadbdServiceAndExecuteCommands(
   if (ui->IsTextVisible()) {
     std::vector<std::string> headers{ rescue_mode ? "Rescue mode" : "ADB Sideload" };
     std::vector<std::string> entries{ "Cancel" };
+    if (!rescue_mode) headers.push_back("Run adb sideload with your file on the computer.");
     size_t chosen_item = ui->ShowMenu(
         headers, entries, 0, true,
         std::bind(&Device::HandleMenuKey, device, std::placeholders::_1, std::placeholders::_2));
