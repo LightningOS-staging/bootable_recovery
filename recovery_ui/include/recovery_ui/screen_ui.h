@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2011 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +21,7 @@
 #include <stdio.h>
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -327,6 +329,22 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
 
   void Redraw();
 
+  struct Live {
+    float progress;
+    int battery;
+    bool charging;
+    const std::deque<std::string>& log;
+  };
+
+  void SetPainter(std::function<void(const Live&)> painter);
+
+  using MenuPresenter = std::function<size_t(const std::vector<std::string>& headers,
+                                             const std::vector<std::string>& items)>;
+  void SetMenuPresenter(MenuPresenter presenter);
+  ScreenRecoveryUI* AsScreen() override {
+    return this;
+  }
+
   // Checks the background text image, for debugging purpose. It iterates the locales embedded in
   // the on-device resource files and shows the localized text, for manual inspection.
   void CheckBackgroundTextImages();
@@ -458,6 +476,15 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   }
 
   std::unique_ptr<MenuDrawFunctions> menu_draw_funcs_;
+
+  bool TouchCaptured() const override {
+    return !menu_open_;
+  }
+
+  std::function<void(const Live&)> painter_;
+  MenuPresenter menu_presenter_;
+  std::deque<std::string> log_;
+  std::atomic<bool> menu_open_{ false };
 
   // The layout to use.
   int layout_;

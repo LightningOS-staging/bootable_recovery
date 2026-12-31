@@ -1,6 +1,7 @@
 /*
  * Copyright (C) 2011 The Android Open Source Project
  * Copyright (C) 2019 The LineageOS Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +30,7 @@
 #include <vector>
 
 class Device;
+class ScreenRecoveryUI;
 
 static constexpr const char* DEFAULT_LOCALE = "en-US";
 
@@ -296,6 +298,19 @@ class RecoveryUI {
 
   virtual bool IsUsbConnected();
 
+  enum class TouchPhase { DOWN, MOVE, UP };
+
+  void SetTouchListener(std::function<void(TouchPhase, const Point&)> listener);
+  bool PollInput(InputEvent* event);
+  void Wake() {
+    EnqueueKey(KEY_REFRESH);
+  }
+  void SetBrightness(int percent);
+  void SetScreenTimeout(int seconds);
+  virtual ScreenRecoveryUI* AsScreen() {
+    return nullptr;
+  }
+
   // Notify of volume state change
   void onVolumeChanged() {
     EnqueueKey(KEY_REFRESH);
@@ -310,6 +325,10 @@ class RecoveryUI {
   }
 
  protected:
+  virtual bool TouchCaptured() const {
+    return true;
+  }
+
   void EnqueueKey(int key_code);
   void EnqueueTouch(const Point& pos);
 
@@ -338,6 +357,11 @@ class RecoveryUI {
 
   Device* device_;
 
+  std::mutex touch_listener_mutex_;
+  std::function<void(TouchPhase, const Point&)> touch_listener_;
+  std::atomic<int> wait_timeout_sec_{ 120 };
+  unsigned int brightness_max_value_{ 0 };
+
   // The sensitivity when detecting a swipe.
   const int touch_low_threshold_;
   const int touch_high_threshold_;
@@ -348,6 +372,8 @@ class RecoveryUI {
   void OnTouchPress();
   void OnTouchTrack();
   void OnTouchRelease();
+  bool NotifyTouch(TouchPhase phase);
+  Point ScreenPoint(const Point& raw) const;
   int OnInputEvent(int fd, uint32_t epevents);
   void ProcessKey(int key_code, int updown);
   void TimeKey(int key_code, int count);

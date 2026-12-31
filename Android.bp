@@ -1,5 +1,6 @@
 // Copyright (C) 2018 The Android Open Source Project
 // Copyright (C) 2019 The LineageOS Project
+// Copyright (C) 2026 LightningOS
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -98,6 +99,33 @@ cc_library_static {
     ],
 }
 
+cc_library_static {
+    name: "librecovery_keyaidl",
+    recovery_available: true,
+    generated_sources: [
+        "android.hardware.gatekeeper-V1-ndk-source",
+        "android.hardware.security.keymint-V6-ndk-source",
+        "android.hardware.security.secureclock-V1-ndk-source",
+        "android.hardware.security.sharedsecret-V1-ndk-source",
+    ],
+    generated_headers: [
+        "android.hardware.gatekeeper-V1-ndk-source",
+        "android.hardware.security.keymint-V6-ndk-source",
+        "android.hardware.security.secureclock-V1-ndk-source",
+        "android.hardware.security.sharedsecret-V1-ndk-source",
+    ],
+    export_generated_headers: [
+        "android.hardware.gatekeeper-V1-ndk-source",
+        "android.hardware.security.keymint-V6-ndk-source",
+        "android.hardware.security.secureclock-V1-ndk-source",
+        "android.hardware.security.sharedsecret-V1-ndk-source",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+    ],
+}
+
 cc_defaults {
     name: "librecovery_defaults",
 
@@ -109,6 +137,7 @@ cc_defaults {
         "android.hardware.boot@1.0",
         "android.hardware.boot@1.1",
         "android.hardware.boot-V1-ndk",
+        "libbinder_ndk",
         "libboot_control_client",
         "libbase",
         "libbootloader_message",
@@ -120,10 +149,13 @@ cc_defaults {
         "libprotobuf-cpp-lite",
         "libziparchive",
         "libvolume_manager",
+        "libz",
     ],
 
     static_libs: [
+        "libdm",
         "libinstall",
+        "librecovery_keyaidl",
         "librecovery_fastboot",
         "libminui",
         "librecovery_utils",
@@ -145,6 +177,21 @@ cc_library_static {
     ],
 
     srcs: [
+        "lightning/app.cpp",
+        "lightning/storage.cpp",
+        "lightning/partitions.cpp",
+        "lightning/install.cpp",
+        "lightning/wipe.cpp",
+        "lightning/reboot.cpp",
+        "lightning/advanced.cpp",
+        "lightning/settings.cpp",
+        "lightning/backup.cpp",
+        "lightning/keyboard.cpp",
+        "lightning/files.cpp",
+        "lightning/terminal.cpp",
+        "lightning/mount.cpp",
+        "lightning/decrypt.cpp",
+        "lightning/unlock.cpp",
         "recovery.cpp",
     ],
 
@@ -191,6 +238,10 @@ cc_binary {
         "e2fsdroid.recovery",
         "init_recovery.rc",
         "librecovery_ui_ext",
+        "lightning_bold.png",
+        "lightning_icons.png",
+        "lightning_mono.png",
+        "lightning_regular.png",
         "minadbd",
         "mke2fs.conf.recovery",
         "mke2fs.recovery",

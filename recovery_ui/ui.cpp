@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2011 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,6 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
+
 #include <chrono>
 #include <functional>
 #include <string>
@@ -43,7 +46,6 @@
 
 using namespace std::chrono_literals;
 
-constexpr int UI_WAIT_KEY_TIMEOUT_SEC = 120;
 constexpr const char* DEFAULT_BRIGHTNESS_FILE = "/sys/class/leds/lcd-backlight/brightness";
 constexpr const char* DEFAULT_MAX_BRIGHTNESS_FILE = "/sys/class/leds/lcd-backlight/max_brightness";
 constexpr const char* BRIGHTNESS_FILE_SDM = "/sys/class/backlight/panel0-backlight/brightness";
@@ -193,6 +195,7 @@ bool RecoveryUI::InitScreensaver() {
     return false;
   }
 
+  brightness_max_value_ = max_value;
   brightness_normal_value_ = max_value * brightness_normal_ / 100.0;
   brightness_dimmed_value_ = max_value * brightness_dimmed_ / 100.0;
   if (!android::base::WriteStringToFile(std::to_string(brightness_normal_value_),
@@ -267,11 +270,55 @@ void RecoveryUI::CalibrateTouch(int fd) {
   calibrated = true;
 }
 
+void RecoveryUI::SetTouchListener(std::function<void(TouchPhase, const Point&)> listener) {
+  std::lock_guard<std::mutex> lg(touch_listener_mutex_);
+  touch_listener_ = std::move(listener);
+}
+
+Point RecoveryUI::ScreenPoint(const Point& raw) const {
+  const int width = gr_fb_width_real();
+  const int height = gr_fb_height_real();
+  const double scaleX = static_cast<double>(raw.x()) / width;
+  const double scaleY = static_cast<double>(raw.y()) / height;
+  Point point;
+  switch (gr_touch_rotation()) {
+    case GRRotation::NONE:
+      point = raw;
+      break;
+    case GRRotation::RIGHT:
+      point = Point(width * scaleY, height - height * scaleX);
+      break;
+    case GRRotation::DOWN:
+      point = Point(width - width * scaleX, height - height * scaleY);
+      break;
+    case GRRotation::LEFT:
+      point = Point(width - width * scaleY, height * scaleX);
+      break;
+  }
+  return point - Point(gr_overscan_offset_x(), gr_overscan_offset_y());
+}
+
+bool RecoveryUI::NotifyTouch(TouchPhase phase) {
+  std::lock_guard<std::mutex> lg(touch_listener_mutex_);
+  if (!touch_listener_ || !TouchCaptured()) return false;
+  if (screensaver_state_ != ScreensaverState::OFF) {
+    touch_listener_(phase, ScreenPoint(touch_pos_));
+  } else if (phase == TouchPhase::DOWN) {
+    Wake();
+  }
+  return true;
+}
+
 void RecoveryUI::OnTouchPress() {
   touch_start_ = touch_track_ = touch_pos_;
+  NotifyTouch(TouchPhase::DOWN);
 }
 
 void RecoveryUI::OnTouchTrack() {
+  {
+    std::lock_guard<std::mutex> lg(touch_listener_mutex_);
+    if (touch_listener_ && TouchCaptured()) return;
+  }
   if (touch_pos_.y() <= gr_fb_height_real()) {
     const double scaleX = static_cast<double>(touch_pos_.x()) / gr_fb_width_real();
     const double scaleY = static_cast<double>(touch_pos_.y()) / gr_fb_height_real();
@@ -324,6 +371,8 @@ void RecoveryUI::OnTouchRelease() {
     }
     return;
   }
+
+  if (NotifyTouch(TouchPhase::UP)) return;
 
   // If we tracked a vertical swipe, ignore the release
   if (touch_track_ != touch_start_) {
@@ -386,6 +435,8 @@ int RecoveryUI::OnInputEvent(int fd, uint32_t epevents) {
         OnTouchRelease();
         touch_reported_ = false;
         touch_saw_x_ = touch_saw_y_ = false;
+      } else if (touch_reported_) {
+        NotifyTouch(TouchPhase::MOVE);
       }
     }
     return 0;
@@ -598,6 +649,32 @@ void RecoveryUI::SetScreensaverState(ScreensaverState state) {
   }
 }
 
+void RecoveryUI::SetBrightness(int percent) {
+  std::lock_guard<std::mutex> lg(event_queue_mutex);
+  if (screensaver_state_ == ScreensaverState::DISABLED) return;
+  brightness_normal_ = std::clamp(percent, 10, 100);
+  brightness_dimmed_ = brightness_normal_ / 2;
+  brightness_normal_value_ = brightness_max_value_ * brightness_normal_ / 100.0;
+  brightness_dimmed_value_ = brightness_max_value_ * brightness_dimmed_ / 100.0;
+  SetScreensaverState(ScreensaverState::NORMAL);
+}
+
+void RecoveryUI::SetScreenTimeout(int seconds) {
+  wait_timeout_sec_ = seconds > 0 ? seconds : 24 * 60 * 60;
+}
+
+bool RecoveryUI::PollInput(InputEvent* event) {
+  std::lock_guard<std::mutex> lg(event_queue_mutex);
+  if (key_interrupted_) {
+    *event = InputEvent(EventType::EXTRA, KeyError::INTERRUPTED);
+    return true;
+  }
+  if (event_queue_len == 0) return false;
+  *event = event_queue[0];
+  memmove(&event_queue[0], &event_queue[1], sizeof(InputEvent) * --event_queue_len);
+  return true;
+}
+
 RecoveryUI::InputEvent RecoveryUI::WaitInputEvent() {
   std::unique_lock<std::mutex> lk(event_queue_mutex);
 
@@ -609,7 +686,7 @@ RecoveryUI::InputEvent RecoveryUI::WaitInputEvent() {
 
   // Time out after UI_WAIT_KEY_TIMEOUT_SEC, unless a USB cable is plugged in.
   do {
-    bool rc = event_queue_cond.wait_for(lk, std::chrono::seconds(UI_WAIT_KEY_TIMEOUT_SEC), [this] {
+    bool rc = event_queue_cond.wait_for(lk, std::chrono::seconds(wait_timeout_sec_.load()), [this] {
       return this->event_queue_len != 0 || key_interrupted_;
     });
     if (key_interrupted_) {

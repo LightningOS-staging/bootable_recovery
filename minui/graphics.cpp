@@ -39,7 +39,9 @@ static int overscan_offset_y = 0;
 
 static uint32_t gr_current = ~0;
 
-// gr_draw is owned by backends.
+// gr_screen is owned by backends.
+static GRSurface* gr_screen = nullptr;
+static std::unique_ptr<GRSurface> gr_buffer;
 static GRSurface* gr_draw = nullptr;
 static GRRotation rotation = GRRotation::NONE;
 static GRRotation touch_rotation = GRRotation::NONE;
@@ -390,8 +392,21 @@ int gr_init_font(const char* name, GRFont** dest) {
   return 0;
 }
 
+static void SetScreen(GRSurface* screen) {
+  gr_screen = screen;
+  if (screen && (!gr_buffer || gr_buffer->width != screen->width ||
+                 gr_buffer->height != screen->height || gr_buffer->row_bytes != screen->row_bytes ||
+                 gr_buffer->pixel_bytes != screen->pixel_bytes)) {
+    gr_buffer = GRSurface::Create(screen->width, screen->height, screen->row_bytes,
+                                  screen->pixel_bytes);
+    if (gr_buffer) memset(gr_buffer->data(), 0, gr_buffer->data_size());
+  }
+  gr_draw = screen ? gr_buffer.get() : nullptr;
+}
+
 void gr_flip() {
-  gr_draw = gr_backend->Flip();
+  if (gr_draw) memcpy(gr_screen->data(), gr_draw->data(), gr_draw->height * gr_draw->row_bytes);
+  SetScreen(gr_backend->Flip());
 }
 
 std::unique_ptr<MinuiBackend> create_backend(GraphicsBackend backend) {
@@ -450,7 +465,7 @@ int gr_init(std::initializer_list<GraphicsBackend> backends) {
       printf("gr_init: minui_backend %d is a nullptr\n", backend);
       continue;
     }
-    gr_draw = minui_backend->Init();
+    SetScreen(minui_backend->Init());
     if (gr_draw) break;
   }
 
@@ -510,6 +525,8 @@ int gr_init(std::initializer_list<GraphicsBackend> backends) {
 void gr_exit() {
   delete gr_backend;
   gr_backend = nullptr;
+  SetScreen(nullptr);
+  gr_buffer.reset();
 
   delete gr_font;
   gr_font = nullptr;
