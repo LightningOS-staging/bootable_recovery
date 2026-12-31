@@ -35,6 +35,7 @@
 #include <android-base/logging.h>
 #include <android-base/properties.h>
 #include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 #include <blkid/blkid.h>
 #include <ext4_utils/ext4_utils.h>
@@ -466,6 +467,10 @@ int setup_install_mounts() {
 
     // We may load update package from virtiofs mount point.
     if (entry.mount_point == "/mnt/vendor/shared") {
+      continue;
+    }
+
+    if (android::base::StartsWith(entry.mount_point, "/mnt/vendor/")) {
       continue;
     }
 

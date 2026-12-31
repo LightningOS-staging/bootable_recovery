@@ -13,6 +13,7 @@
 #include <filesystem>
 
 #include <android-base/file.h>
+#include <android-base/properties.h>
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
@@ -21,7 +22,9 @@
 #include "install/fuse_install.h"
 #include "install/install.h"
 #include "otautil/package.h"
+#include "otautil/sysutil.h"
 #include "partitions.h"
+#include "recovery_utils/roots.h"
 
 namespace fs = std::filesystem;
 
@@ -320,6 +323,11 @@ InstallResult Sideload(Device* device, Device::BuiltinAction* reboot_action, boo
 }
 
 void SideloadPage(App& app) {
+  if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false) &&
+      logical_partitions_mapped()) {
+    Reboot("sideload");
+    return;
+  }
   Device::BuiltinAction reboot_action = Device::NO_ACTION;
   InstallResult result = ReceiveSideload(app, &reboot_action);
   if (result == INSTALL_NONE) return;
