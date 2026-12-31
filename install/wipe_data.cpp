@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2019 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -166,6 +167,12 @@ bool WipeData(Device* device, bool keep_memtag_mode, std::string_view data_fstyp
     success &= device->PostWipeData();
   }
   ui->Print("Data wipe %s.\n", success ? "complete" : "failed");
+  return success;
+}
+
+bool WipePartition(RecoveryUI* ui, const std::string& mount_point) {
+  bool success = EraseVolume(mount_point.c_str(), ui, "");
+  ui->Print("%s wipe %s.\n", mount_point.c_str(), success ? "complete" : "failed");
   return success;
 }
 

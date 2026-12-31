@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2007 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -38,6 +39,7 @@
 #include <ext4_utils/ext4_utils.h>
 #include <ext4_utils/wipe.h>
 #include <fs_mgr.h>
+#include <libdm/dm.h>
 #include <fs_mgr/roots.h>
 #include <fs_mgr_dm_linear.h>
 #include <fstab/fstab.h>
@@ -256,6 +258,13 @@ bool WipeBlockDevice(const char* path) {
   return false;
 }
 
+static void release_data_mapping() {
+  auto& dm = android::dm::DeviceMapper::Instance();
+  if (dm.GetState("userdata") == android::dm::DmDeviceState::INVALID) return;
+  if (umount("/data") != 0 && errno != EINVAL) PLOG(ERROR) << "Failed to unmount /data";
+  if (!dm.DeleteDevice("userdata")) LOG(ERROR) << "Failed to release the data mapping";
+}
+
 int format_volume(const std::string& volume, const std::string& directory,
                   std::string_view new_fstype) {
   const auto entries = android::fs_mgr::GetEntriesForPath(&fstab, volume);
@@ -273,6 +282,7 @@ int format_volume(const std::string& volume, const std::string& directory,
     LOG(ERROR) << "can't format_volume \"" << volume << "\"";
     return -1;
   }
+  if (volume == "/data") release_data_mapping();
   if (v->mount_point != volume) {
     LOG(ERROR) << "can't give path \"" << volume << "\" to format_volume";
     return -1;
@@ -455,6 +465,11 @@ int setup_install_mounts() {
 
     // We may load update package from virtiofs mount point.
     if (entry.mount_point == "/mnt/vendor/shared") {
+      continue;
+    }
+
+    if (entry.mount_point == "/data" &&
+        mount(nullptr, "/data", nullptr, MS_REMOUNT | MS_RDONLY, nullptr) == 0) {
       continue;
     }
 
