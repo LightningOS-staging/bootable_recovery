@@ -13,7 +13,9 @@
 #include <android-base/file.h>
 #include <android-base/properties.h>
 
+#include "install/snapshot_utils.h"
 #include "partitions.h"
+#include "recovery_utils/roots.h"
 
 namespace lightning {
 
@@ -80,6 +82,34 @@ std::string Torch() {
   return "";
 }
 
+void FinishUpdate(App& app) {
+  if (!app.Confirm("Finish the update?",
+                   "Completes an update that is still being applied. The phone must stay on.",
+                   "Hold to finish", Icon::kPublishedWithChanges, kReboot, Shape::kClover)) {
+    return;
+  }
+  *app.save_log = true;
+  ShowWorking(app, "Finishing the update", "This can take several minutes", -1, kReboot,
+              Shape::kClover);
+  bool ok = FinishPendingSnapshotMerges(app.device);
+  app.ResetInput();
+  app.Message(Shape::kCookie, ok ? kBackup : kWipe, ok ? Icon::kCheck : Icon::kWarning,
+              ok ? "Nothing left to finish" : "Not finished",
+              ok ? "No update is waiting." : "Read the recovery log for details.");
+}
+
+void FixLabels(App& app) {
+  if (!DataReadable() || DataReadOnly()) return MountPage(app);
+  ShowWorking(app, "Fixing file labels", "Internal storage", -1, kRestore, Shape::kFlower);
+  std::string log;
+  int result = Execute({ "restorecon", "-RF", "/data/media" }, &log);
+  OwnTree("/data/media/0");
+  sync();
+  app.ui->Print("%s\n", log.c_str());
+  app.ResetInput();
+  app.Toast(result == 0 ? "File labels fixed" : "Some labels were not fixed");
+}
+
 }  // namespace
 
 void AdvancedPage(App& app) {
@@ -121,10 +151,29 @@ void AdvancedPage(App& app) {
 
     frame.Label("System");
     std::vector<Item> system;
+    if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false)) {
+      system.push_back(item(Icon::kPublishedWithChanges, kReboot, "Finish a pending update",
+                            "Without starting Android", [&] { FinishUpdate(app); }));
+    }
+    if (android::base::GetBoolProperty("ro.boot.dynamic_partitions", false)) {
+      bool mapped = logical_partitions_mapped();
+      system.push_back(item(Icon::kEject, kMount, "Release system partitions",
+                            mapped ? "Before flashing or resizing them" : "Nothing is in use",
+                            [&, mapped] {
+                              std::string error;
+                              if (!mapped) return;
+                              bool ok = ReleaseSystem(&error);
+                              app.Toast(ok ? "System partitions released" : error);
+                            }));
+    }
     if (app.trusted && !SlotSuffix().empty() && DeviceSize("/dev/block/by-name/recovery_a") &&
         DeviceSize("/dev/block/by-name/recovery_b")) {
       system.push_back(item(Icon::kContentCopy, kMount, "Copy recovery to the other slot", "",
                             [&] { CopyRecovery(app); }));
+    }
+    if (app.trusted && volume_for_mount_point("/data")) {
+      system.push_back(item(Icon::kLabel, kRestore, "Fix file labels",
+                            "If apps cannot open restored files", [&] { FixLabels(app); }));
     }
     if (!system.empty()) frame.List(kAdvanced, system);
 
