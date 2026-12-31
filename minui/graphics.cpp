@@ -22,9 +22,11 @@
 #include <string.h>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <android-base/properties.h>
+#include <png.h>
 
 #include "graphics_drm.h"
 #include "graphics_drm_qti.h"
@@ -408,6 +410,42 @@ static void SetScreen(GRSurface* screen) {
 void gr_flip() {
   if (gr_draw) memcpy(gr_screen->data(), gr_draw->data(), gr_draw->height * gr_draw->row_bytes);
   SetScreen(gr_backend->Flip());
+}
+
+bool gr_save_screen(const std::string& path) {
+  std::unique_ptr<FILE, int (*)(FILE*)> file(fopen(path.c_str(), "wbe"), fclose);
+  if (!file || !gr_draw) return false;
+  png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+  png_infop info = png ? png_create_info_struct(png) : nullptr;
+  std::vector<uint8_t> row(gr_draw->width * 3);
+  if (!info || setjmp(png_jmpbuf(png))) {
+    png_destroy_write_struct(&png, &info);
+    return false;
+  }
+  png_init_io(png, file.get());
+  png_set_compression_level(png, 1);
+  png_set_IHDR(png, info, gr_draw->width, gr_draw->height, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
+               PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+  png_write_info(png, info);
+  int first = 0, red = 0, blue = 2;
+  if (pixel_format == PixelFormat::ARGB || pixel_format == PixelFormat::BGRA ||
+      pixel_format == PixelFormat::BGRX) {
+    std::swap(red, blue);
+  } else if (pixel_format == PixelFormat::RGBA) {
+    first = 1;
+  }
+  for (size_t y = 0; y < gr_draw->height; ++y) {
+    const uint8_t* source = gr_draw->data() + y * gr_draw->row_bytes;
+    for (size_t x = 0; x < gr_draw->width; ++x) {
+      row[x * 3] = source[x * 4 + first + red];
+      row[x * 3 + 1] = source[x * 4 + first + 1];
+      row[x * 3 + 2] = source[x * 4 + first + blue];
+    }
+    png_write_row(png, row.data());
+  }
+  png_write_end(png, nullptr);
+  png_destroy_write_struct(&png, &info);
+  return true;
 }
 
 std::unique_ptr<MinuiBackend> create_backend(GraphicsBackend backend) {

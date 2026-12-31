@@ -144,6 +144,8 @@ void AdvancedPage(App& app) {
       items.back().checked = lit;
       items.back().toggle = true;
     }
+    items.push_back(item(Icon::kScreenshot, kRestore, "Screenshot",
+                         "Press both volume keys on any page", nullptr));
     items.push_back(item(Icon::kList, kTerminal, "Classic menu", "Plain text, keys only",
                          [&] { app.Classic(); }));
     frame.List(kAdvanced, items);
