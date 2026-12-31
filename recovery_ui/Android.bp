@@ -154,3 +154,9 @@ prebuilt_etc {
     src: "res-lightning/lightning_icons.png",
     recovery: true,
 }
+
+prebuilt_etc {
+    name: "lightning_title.png",
+    src: "res-lightning/lightning_title.png",
+    recovery: true,
+}

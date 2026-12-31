@@ -31,6 +31,7 @@ constexpr const char* kMedia = "/data/media/0";
 
 struct Group {
   const char* title;
+  const char* summary;
   Icon icon;
   std::vector<std::string> partitions;
   bool logical;
@@ -38,10 +39,13 @@ struct Group {
 };
 
 const Group kGroups[] = {
-  { "Boot", Icon::kRocketLaunch, { "boot", "init_boot", "vendor_boot", "dtbo" }, false, false },
-  { "System image", Icon::kAndroid, { "system", "system_ext", "product" }, true, false },
-  { "Vendor image", Icon::kInventory2, { "vendor", "odm", "vendor_dlkm" }, true, false },
-  { "Modem and calibration", Icon::kMemory,
+  { "Boot", "Boot, init, vendor boot, dtbo", Icon::kRocketLaunch,
+    { "boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "recovery", "dtbo" }, false, false },
+  { "System image", "System, product", Icon::kAndroid,
+    { "system", "system_ext", "product", "system_dlkm" }, true, false },
+  { "Vendor image", "Vendor, odm, modules", Icon::kInventory2,
+    { "vendor", "odm", "vendor_dlkm", "odm_dlkm" }, true, false },
+  { "Modem and calibration", "Keep a copy off the phone", Icon::kCellTower,
     { "persist", "nvram", "nvdata", "nvcfg", "protect1", "protect2", "proinfo", "modemst1",
       "modemst2", "fsg", "efs", "sec_efs" },
     false, true },
@@ -133,20 +137,28 @@ std::string Stamp() {
   return text;
 }
 
-Progress Report(App& app, const std::string& title, const std::string& name, uint64_t size) {
-  return [&app, title, name, size, last = -1](uint64_t done) mutable {
+bool g_cancelled = false;
+
+Progress Report(App& app, const std::string& title, const std::string& name, uint64_t size,
+                bool cancel = true) {
+  const Tone& tone = cancel ? kBackup : kRestore;
+  Shape shape = cancel ? Shape::kClover : Shape::kFlower;
+  return [&app, &tone, shape, cancel, title, name, size, last = -1](uint64_t done) mutable {
     int percent = size ? done * 100 / size : 0;
-    if (percent != last) ShowWorking(app, title, name, last = percent);
+    if (percent != last) ShowWorking(app, title, name, last = percent, tone, shape, cancel);
+    if (cancel && app.Cancelled()) g_cancelled = true;
+    return !g_cancelled;
   };
 }
 
 void Result(App& app, bool ok, const std::string& title, const std::string& body) {
   app.ResetInput();
-  app.Message(Shape::kSunny, ok ? kBackup : kWipe, ok ? Icon::kCheck : Icon::kWarning, title, body);
+  app.Message(ok ? Shape::kCookie : Shape::kTriangle, ok ? kBackup : kWipe, ok ? Icon::kCheck : Icon::kWarning, title, body);
 }
 
 void RunBackup(App& app, const Storage& storage, const std::string& name,
                const std::vector<std::string>& partitions, bool logical, bool files, bool gzip) {
+  g_cancelled = false;
   std::string error;
   if (logical && !MapLogical(&error)) return Result(app, false, "Backup failed", error);
   uint64_t total = 0;
@@ -185,7 +197,7 @@ void RunBackup(App& app, const Storage& storage, const std::string& name,
   }
   std::string log;
   if (ok && files) {
-    ShowWorking(app, "Backing up", "Internal storage", -1);
+    ShowWorking(app, "Backing up", "Internal storage", -1, kBackup, Shape::kClover);
     std::string archive = FilesPath(dir, gzip);
     uint64_t bytes = 0;
     std::string sha;
@@ -209,11 +221,16 @@ void RunBackup(App& app, const Storage& storage, const std::string& name,
     }
   }
   sync();
-  Result(app, ok, ok ? "Backup complete" : "Backup failed",
-         ok ? name : "Writing failed. FAT32 cards cannot hold files over 4 GB.");
+  if (g_cancelled) {
+    app.ResetInput();
+    return app.Toast("Backup cancelled");
+  }
+  Result(app, ok, ok ? "Backup saved" : "Backup failed",
+         ok ? name + ", on " + storage.label : "Writing failed. FAT32 cards cannot hold files over 4 GB.");
 }
 
 std::string Damaged(App& app, const std::string& dir, const Manifest& manifest) {
+  g_cancelled = false;
   for (const auto& part : manifest.parts) {
     uint64_t bytes = 0;
     std::string sha;
@@ -250,8 +267,9 @@ void RunRestore(App& app, const std::string& dir, const Manifest& manifest) {
   bool device_only = false;
   for (const auto& part : manifest.parts) {
     names += (names.empty() ? "" : ", ") + part.name;
-    logical |= GroupOf(part.name)->logical;
-    device_only |= GroupOf(part.name)->device_only;
+    const Group* group = GroupOf(part.name);
+    logical |= group->logical;
+    device_only |= group->device_only;
   }
   if (device_only && (manifest.serial.empty() ||
                       manifest.serial != android::base::GetProperty("ro.boot.serialno", ""))) {
@@ -261,7 +279,7 @@ void RunRestore(App& app, const std::string& dir, const Manifest& manifest) {
   if (manifest.files) names += (names.empty() ? "" : ", ") + std::string("internal storage files");
   std::string warning = device_only ? " Bad modem data can stop calls and mobile data." : "";
   if (!app.Confirm("Restore this backup?", "Overwrites " + names + "." + warning,
-                   "Hold power for 3 seconds to restore", Icon::kRestore)) {
+                   "Hold to restore", Icon::kRestore, kRestore, Shape::kFlower)) {
     return;
   }
   std::string error;
@@ -277,6 +295,10 @@ void RunRestore(App& app, const std::string& dir, const Manifest& manifest) {
     devices.push_back(*device);
   }
   std::string damaged = Damaged(app, dir, manifest);
+  if (g_cancelled) {
+    app.ResetInput();
+    return app.Toast("Restore cancelled, nothing was written");
+  }
   if (!damaged.empty()) {
     return Result(app, false, "Backup is damaged",
                   damaged + " failed its checksum. Nothing was written.");
@@ -285,12 +307,12 @@ void RunRestore(App& app, const std::string& dir, const Manifest& manifest) {
   for (size_t i = 0; i < manifest.parts.size(); ++i) {
     const Part& part = manifest.parts[i];
     if (!WritePartition(ImagePath(dir, part.name, manifest.gzip), manifest.gzip, devices[i],
-                        part.sha256, Report(app, "Restoring", part.name, part.size), &error)) {
+                        part.sha256, Report(app, "Restoring", part.name, part.size, false), &error)) {
       return Result(app, false, "Restore failed", error);
     }
   }
   if (manifest.files) {
-    ShowWorking(app, "Restoring", manifest.files->name, -1);
+    ShowWorking(app, "Restoring", manifest.files->name, -1, kRestore, Shape::kFlower);
     std::string log;
     int status = Execute({ "tar", manifest.gzip ? "-xzf" : "-xf", FilesPath(dir, manifest.gzip), "-C",
                            kMedia }, &log);
@@ -302,7 +324,90 @@ void RunRestore(App& app, const std::string& dir, const Manifest& manifest) {
     }
   }
   sync();
-  Result(app, true, "Restore complete", names);
+  Result(app, true, "Restored", names);
+}
+
+std::optional<Storage> BackupStorage(App& app) {
+  auto storage = app.CurrentStorage();
+  if (storage && storage->persistent) return storage;
+  for (const auto& other : Storages()) {
+    if (other.persistent) return other;
+  }
+  return std::nullopt;
+}
+
+void BackupDetails(App& app, const std::string& dir, const Manifest& manifest) {
+  std::vector<bool> chosen;
+  for (const auto& part : manifest.parts) chosen.push_back(!GroupOf(part.name)->device_only);
+  bool files = manifest.files && manifest.parts.empty();
+  std::string name = fs::path(dir).filename();
+  app.Show([&](Frame& frame) {
+    frame.Header(kRestore, name, manifest.device + ", " + manifest.date, Icon::kInventory2,
+                 Shape::kFlower);
+    frame.Label("Restore");
+    std::vector<Item> items;
+    bool any = files;
+    for (size_t i = 0; i < manifest.parts.size(); ++i) {
+      any |= chosen[i];
+      items.push_back({ GroupOf(manifest.parts[i].name)->icon, manifest.parts[i].name,
+                        HumanSize(manifest.parts[i].size), [&, i] { chosen[i] = !chosen[i]; },
+                        static_cast<bool>(chosen[i]) });
+    }
+    if (manifest.files) {
+      items.push_back({ Icon::kFolder, manifest.files->name, HumanSize(manifest.files->size),
+                        [&] { files = !files; }, files });
+    }
+    frame.List(kRestore, items);
+    frame.Note("Files are checked before anything is written.");
+    frame.Label("Manage");
+    std::vector<Item> tools;
+    tools.push_back({ Icon::kVerified, "Check this backup", "Compares every checksum", [&] {
+                       std::string damaged = Damaged(app, dir, manifest);
+                       if (g_cancelled) {
+                         app.ResetInput();
+                         return app.Toast("Check cancelled");
+                       }
+                       Result(app, damaged.empty(),
+                              damaged.empty() ? "Backup is good" : "Backup is damaged",
+                              damaged.empty() ? name + " matches every checksum."
+                                              : damaged + " failed its checksum.");
+                     }, std::nullopt, nullptr, false, &kBackup });
+    if (access(dir.c_str(), W_OK) == 0) {
+      tools.push_back({ Icon::kEdit, "Rename", "", [&] {
+                         auto text = app.Prompt("Rename backup", name, false, kRestore);
+                         if (!ValidName(text) || *text == name) return;
+                         std::string target = fs::path(dir).parent_path() / *text;
+                         if (access(target.c_str(), F_OK) == 0 ||
+                             rename(dir.c_str(), target.c_str()) != 0) {
+                           return app.Toast("Could not rename. Try another name.");
+                         }
+                         sync();
+                         app.Back();
+                       } });
+      tools.push_back({ Icon::kDelete, "Delete this backup", "", [&] {
+                         if (!app.Confirm("Delete this backup?",
+                                          name + " is removed for good. It cannot be undone.",
+                                          "Hold to delete", Icon::kDelete)) {
+                           return;
+                         }
+                         std::error_code ec;
+                         fs::remove_all(dir, ec);
+                         sync();
+                         app.Toast(ec ? ec.message() : "Backup deleted");
+                         app.Back();
+                       }, std::nullopt, nullptr, false, &kWipe });
+    }
+    frame.List(kRestore, tools);
+    frame.Dock(kRestore, { { "Restore selected", [&] {
+      Manifest picked = manifest;
+      picked.parts.clear();
+      for (size_t i = 0; i < manifest.parts.size(); ++i) {
+        if (chosen[i]) picked.parts.push_back(manifest.parts[i]);
+      }
+      if (!files) picked.files.reset();
+      RunRestore(app, dir, picked);
+    }, true, any } });
+  });
 }
 
 }  // namespace
@@ -313,12 +418,19 @@ void BackupPage(App& app) {
   bool gzip = true;
   std::string name = Stamp();
   app.Show([&](Frame& frame) {
-    auto storage = app.CurrentStorage();
-    bool usable = storage && storage->persistent;
-    frame.Header(kBackup, "Backup",
-                 usable ? "To " + storage->label + " - " + HumanSize(FreeSpace(storage->path)) + " free"
-                        : "No storage for backups",
-                 Icon::kBackup);
+    auto storage = BackupStorage(app);
+    frame.Header(kBackup, "Back up",
+                 storage ? "To " + storage->label + ", " + HumanSize(FreeSpace(storage->path)) + " free"
+                         : "No storage to save to",
+                 Icon::kBackup, Shape::kClover);
+    if (!storage) {
+      frame.Empty("Connect a USB drive, or unlock internal storage and turn on Allow changes.");
+      frame.List(kBackup, { { Icon::kHardDrive, "Open Mount", "", [&] { MountPage(app); } } });
+      return;
+    }
+    frame.Label("What to save");
+    uint64_t total = 0;
+    bool any = false;
     std::vector<Item> items;
     for (size_t i = 0; i < std::size(kGroups); ++i) {
       uint64_t size = 0;
@@ -326,29 +438,37 @@ void BackupPage(App& app) {
         if (auto device = PartitionDevice(partition)) size += DeviceSize(*device);
       }
       if (!size && !kGroups[i].logical) continue;
-      std::string detail = size ? HumanSize(size) : "Size shown when mapped";
-      items.push_back({ kGroups[i].icon, kGroups[i].title, detail,
+      if (selected[i]) {
+        total += size;
+        any = true;
+      }
+      items.push_back({ kGroups[i].icon, kGroups[i].title,
+                        (size ? HumanSize(size) + ". " : "") + kGroups[i].summary,
                         [&, i] { selected[i] = !selected[i]; }, selected[i] });
     }
-    bool can_files = usable && DataReadable() && !android::base::StartsWith(storage->path, "/data/");
+    bool can_files = DataReadable() && !android::base::StartsWith(storage->path, "/data/");
     if (can_files) {
-      items.push_back({ Icon::kFolder, "Internal storage files", "Photos, downloads, no app data",
+      items.push_back({ Icon::kFolder, "Internal storage files", "Photos and downloads, no app data",
                         [&] { files = !files; }, files });
+      any |= files;
+    } else if (DataLocked()) {
+      items.push_back({ Icon::kLock, "Internal storage files", "Unlock storage first",
+                        [&] { ExplainData(app); }, std::nullopt, nullptr, false, &kInstall });
     }
     frame.List(kBackup, items);
+    frame.Label("Options");
     std::vector<Item> options;
-    options.push_back({ Icon::kSdCard, "Storage", storage ? storage->label : "",
-                        [&] { app.PickStorage(); } });
     options.push_back({ Icon::kEdit, "Name", name, [&] {
-                         auto text = app.Prompt("Backup name", name);
+                         auto text = app.Prompt("Backup name", name, false, kBackup);
                          if (ValidName(text)) name = *text;
                        } });
-    options.push_back(
-        { Icon::kFolderZip, "Compression", gzip ? "Fast" : "Off", [&] { gzip = !gzip; } });
-    frame.List(kBackup, options);
-    if (!usable) return;
-    frame.Bottom(74);
-    frame.Button("Back up", Icon::kSave, kBackup.accent, kBackup.on_accent, [&, storage, can_files] {
+    options.push_back({ Icon::kFolderZip, "Compress", "Smaller, and a little slower",
+                        [&] { gzip = !gzip; }, gzip, nullptr, true });
+    options.push_back({ Icon::kSdCard, "Storage", storage->label, [&] { app.PickStorage(); } });
+    frame.List(kTerminal, options);
+    std::string label = !any ? "Pick something to save"
+                        : total ? "Back up " + HumanSize(total) : "Back up";
+    frame.Dock(kBackup, { { label, [&, storage, can_files] {
       std::vector<std::string> partitions;
       bool logical = false;
       for (size_t i = 0; i < std::size(kGroups); ++i) {
@@ -357,86 +477,20 @@ void BackupPage(App& app) {
         partitions.insert(partitions.end(), kGroups[i].partitions.begin(),
                           kGroups[i].partitions.end());
       }
-      if (!partitions.empty() || (files && can_files)) {
-        RunBackup(app, *storage, name, partitions, logical, files && can_files, gzip);
-        name = Stamp();
-      }
-    });
-  });
-}
-
-static void BackupDetails(App& app, const std::string& dir, const Manifest& manifest) {
-  std::vector<bool> chosen;
-  for (const auto& part : manifest.parts) chosen.push_back(!GroupOf(part.name)->device_only);
-  bool files = manifest.files && manifest.parts.empty();
-  std::string name = fs::path(dir).filename();
-  app.Show([&](Frame& frame) {
-    frame.Header(kRestore, name, manifest.device + " - " + manifest.date, Icon::kRestore);
-    std::vector<Item> items;
-    for (size_t i = 0; i < manifest.parts.size(); ++i) {
-      items.push_back({ GroupOf(manifest.parts[i].name)->icon, manifest.parts[i].name,
-                        HumanSize(manifest.parts[i].size), [&, i] { chosen[i] = !chosen[i]; },
-                        static_cast<bool>(chosen[i]) });
-    }
-    if (manifest.files) {
-      items.push_back({ Icon::kFolder, manifest.files->name, HumanSize(manifest.files->size),
-                        [&] { files = !files; }, files });
-    }
-    frame.List(kRestore, items);
-    std::vector<Item> tools;
-    tools.push_back({ Icon::kVerified, "Check backup", "Compare every checksum", [&] {
-                       std::string damaged = Damaged(app, dir, manifest);
-                       Result(app, damaged.empty(),
-                              damaged.empty() ? "Backup is good" : "Backup is damaged",
-                              damaged.empty() ? name : damaged + " failed its checksum.");
-                     } });
-    if (access(dir.c_str(), W_OK) == 0) {
-      tools.push_back({ Icon::kEdit, "Rename", "", [&] {
-                         auto text = app.Prompt("Backup name", name);
-                         if (!ValidName(text) || *text == name) return;
-                         std::string target = fs::path(dir).parent_path() / *text;
-                         if (access(target.c_str(), F_OK) == 0 ||
-                             rename(dir.c_str(), target.c_str()) != 0) {
-                           return Result(app, false, "Could not rename", "Try another name.");
-                         }
-                         sync();
-                         app.Back();
-                       } });
-      tools.push_back({ Icon::kDelete, "Delete", "", [&] {
-                         if (!app.Confirm("Delete backup?", name + " is deleted for good.",
-                                          "Hold power for 3 seconds to delete",
-                                          Icon::kDeleteForever)) {
-                           return;
-                         }
-                         std::error_code ec;
-                         fs::remove_all(dir, ec);
-                         sync();
-                         if (ec) Result(app, false, "Could not delete", ec.message());
-                         app.Back();
-                       } });
-    }
-    frame.List(kRestore, tools);
-    frame.Bottom(74);
-    frame.Button("Restore selected", Icon::kRestore, kRestore.accent, kRestore.on_accent, [&] {
-      Manifest picked = manifest;
-      picked.parts.clear();
-      for (size_t i = 0; i < manifest.parts.size(); ++i) {
-        if (chosen[i]) picked.parts.push_back(manifest.parts[i]);
-      }
-      if (!files) picked.files.reset();
-      RunRestore(app, dir, picked);
-    });
+      RunBackup(app, *storage, name, partitions, logical, files && can_files, gzip);
+      name = Stamp();
+    }, true, any } });
   });
 }
 
 void RestorePage(App& app) {
   app.Show([&](Frame& frame) {
-    auto storage = app.CurrentStorage();
-    frame.Header(kRestore, "Restore", "Choose a backup", Icon::kRestore);
-    std::vector<Item> items;
-    std::error_code ec;
-    if (storage) {
-      for (fs::directory_iterator it(storage->path + kFolder, ec), end; !ec && it != end;
+    frame.Header(kRestore, "Restore", "Choose a backup", Icon::kRestore, Shape::kFlower);
+    bool found = false;
+    for (const auto& storage : Storages()) {
+      std::vector<Item> items;
+      std::error_code ec;
+      for (fs::directory_iterator it(storage.path + kFolder, ec), end; !ec && it != end;
            it.increment(ec)) {
         std::string dir = it->path();
         auto manifest = ReadManifest(dir);
@@ -448,18 +502,17 @@ void RestorePage(App& app) {
           size += part.size;
         }
         if (manifest->files) names += (names.empty() ? "" : ", ") + std::string("files");
-        items.push_back({ Icon::kHistory, it->path().filename(), HumanSize(size) + " - " + names,
+        items.push_back({ Icon::kInventory2, it->path().filename(), HumanSize(size) + ". " + names,
                           [&, dir, manifest] { BackupDetails(app, dir, *manifest); } });
       }
-    }
-    if (items.empty()) {
-      frame.Label("NO BACKUPS ON THIS STORAGE");
-    } else {
+      if (items.empty()) continue;
+      found = true;
+      std::sort(items.begin(), items.end(),
+                [](const Item& a, const Item& b) { return a.title > b.title; });
+      frame.Label("On " + storage.label);
       frame.List(kRestore, items);
     }
-    frame.Bottom(74);
-    frame.Button("Choose storage", Icon::kUsb, kRestore.accent, kRestore.on_accent,
-                 [&] { app.PickStorage(); });
+    if (!found) frame.Empty("No backups yet. Backups on a USB drive show up here when you connect it.");
   });
 }
 

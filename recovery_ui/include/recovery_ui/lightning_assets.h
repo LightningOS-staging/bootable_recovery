@@ -65,6 +65,30 @@ enum class Icon {
   kKeyboardReturn,
   kList,
   kSwapHoriz,
+  kLock,
+  kLockOpen,
+  kLockReset,
+  kKey,
+  kArrowUpward,
+  kCellTower,
+  kGppMaybe,
+  kEditOff,
+  kSmartphone,
+  kTimer,
+  kSelectAll,
+  kFilterList,
+  kMoreHoriz,
+  kPublishedWithChanges,
+  kEject,
+  kLabel,
+  kScreenshot,
+  kFlashlightOn,
+  kShift,
+  kMop,
+  kMusicNote,
+  kClearAll,
+  kUsbOff,
+  kVisibility,
 };
 
 constexpr int kIconCell = 128;
@@ -78,9 +102,9 @@ struct FontMetrics {
 
 constexpr int kFontSize = 96;
 constexpr int kFontColumns = 16;
-constexpr int kFontPadding = 4;
+constexpr int kFontPadding = 12;
 
-constexpr FontMetrics kRegularMetrics = { 106, 114, {
+constexpr FontMetrics kRegularMetrics = { 122, 114, {
     22, 29, 35, 71, 48, 82, 59, 19, 32, 32, 50, 49, 27, 32, 27, 27,
     52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 28, 28, 49, 49, 49, 45,
     98, 58, 57, 61, 62, 52, 50, 63, 66, 25, 50, 57, 50, 82, 66, 66,
@@ -89,7 +113,7 @@ constexpr FontMetrics kRegularMetrics = { 106, 114, {
     53, 53, 32, 46, 30, 52, 44, 71, 44, 44, 44, 33, 27, 33, 51,
 } };
 
-constexpr FontMetrics kBoldMetrics = { 111, 114, {
+constexpr FontMetrics kBoldMetrics = { 127, 114, {
     23, 32, 42, 74, 55, 88, 65, 22, 35, 35, 52, 53, 30, 33, 31, 30,
     54, 54, 54, 54, 54, 54, 54, 54, 54, 54, 31, 31, 53, 53, 53, 53,
     103, 65, 62, 64, 66, 56, 53, 66, 69, 29, 55, 63, 52, 88, 67, 69,
@@ -98,13 +122,22 @@ constexpr FontMetrics kBoldMetrics = { 111, 114, {
     58, 58, 36, 51, 33, 57, 50, 79, 50, 51, 48, 36, 31, 36, 56,
 } };
 
-constexpr FontMetrics kMonoMetrics = { 67, 114, {
+constexpr FontMetrics kMonoMetrics = { 83, 114, {
     58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58,
     58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58,
     58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58,
     58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58,
     58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58,
     58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58,
+} };
+
+constexpr FontMetrics kTitleMetrics = { 128, 114, {
+    24, 32, 40, 74, 55, 90, 65, 21, 35, 35, 52, 53, 29, 33, 30, 31,
+    56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 30, 30, 53, 53, 53, 52,
+    104, 65, 63, 67, 67, 57, 55, 68, 71, 28, 56, 64, 53, 90, 70, 71,
+    61, 71, 62, 61, 58, 67, 64, 93, 61, 62, 59, 34, 31, 34, 56, 44,
+    48, 57, 59, 55, 59, 55, 31, 59, 58, 26, 26, 54, 26, 89, 58, 59,
+    59, 59, 37, 52, 34, 58, 50, 80, 51, 51, 49, 35, 30, 35, 57,
 } };
 
 }

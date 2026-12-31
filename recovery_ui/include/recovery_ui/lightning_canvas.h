@@ -31,8 +31,8 @@ struct Rect {
   }
 };
 
-enum class Font { kRegular, kBold, kMono };
-enum class Shape { kCookie, kSunny, kGem };
+enum class Font { kRegular, kBold, kMono, kTitle };
+enum class Shape { kCookie, kSunny, kFlower, kClover, kScallop, kTriangle };
 
 class Canvas {
  public:

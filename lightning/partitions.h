@@ -14,7 +14,7 @@
 
 namespace lightning {
 
-using Progress = std::function<void(uint64_t)>;
+using Progress = std::function<bool(uint64_t)>;
 
 std::string SlotSuffix();
 bool MapLogical(std::string* error);
@@ -26,7 +26,8 @@ bool CopyImage(const std::string& source, bool source_gzip, const std::string& t
                bool target_gzip, uint64_t* bytes, std::string* sha256, const Progress& progress);
 bool WritePartition(const std::string& image, bool gzip, const std::string& device,
                     const std::string& sha256, const Progress& progress, std::string* error);
-void ShowWorking(App& app, const std::string& title, const std::string& detail, int percent);
+void ShowWorking(App& app, const std::string& title, const std::string& detail, int percent,
+                 const Tone& tone = kInstall, Shape shape = Shape::kSunny, bool cancel = false);
 int Execute(const std::vector<std::string>& args, std::string* output);
 void OwnTree(const std::string& path);
 bool Unmount(const std::string& device);

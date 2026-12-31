@@ -82,12 +82,12 @@ std::string Describe(const std::set<std::string>& paths) {
 
 void Fail(App& app, const std::string& error) {
   if (!error.empty()) {
-    app.Message(Shape::kGem, kWipe, Icon::kWarning, "Could not do that", error);
+    app.Message(Shape::kTriangle, kWipe, Icon::kWarning, "Could not do that", error);
   }
 }
 
 void Rename(App& app, const std::string& path) {
-  auto name = app.Prompt("Rename", fs::path(path).filename());
+  auto name = app.Prompt("Rename", fs::path(path).filename(), false, kFiles);
   if (!ValidName(name)) return;
   std::string target = fs::path(path).parent_path() / *name;
   if (target == path) return;
@@ -104,7 +104,7 @@ void Permissions(App& app, const std::set<std::string>& paths) {
   if (stat(paths.begin()->c_str(), &info) == 0) {
     snprintf(current, sizeof(current), "%o", info.st_mode & 07777);
   }
-  auto text = app.Prompt("Permissions, such as 644", current);
+  auto text = app.Prompt("Access", current, false, kFiles, "Numbers such as 644 or 755");
   if (!text) return;
   if (text->size() < 3 || text->size() > 4 ||
       text->find_first_not_of("01234567") != std::string::npos) {
@@ -137,7 +137,8 @@ void Checksum(App& app, const std::string& path) {
   int last = -1;
   bool ok = CopyImage(path, false, "", false, nullptr, &sha, [&](uint64_t done) {
     int percent = size ? done * 100 / size : 0;
-    if (percent != last) ShowWorking(app, "Reading", name, last = percent);
+    if (percent != last) ShowWorking(app, "Reading", name, last = percent, kFiles, Shape::kCookie);
+    return true;
   });
   app.ResetInput();
   if (!ok) return Fail(app, "The file could not be read.");
@@ -150,7 +151,7 @@ void Extract(App& app, const std::string& path) {
   if (fs::exists(fs::symlink_status(target, ec))) {
     return Fail(app, "A folder with that name already exists.");
   }
-  ShowWorking(app, "Extracting", fs::path(path).filename(), -1);
+  ShowWorking(app, "Extracting", fs::path(path).filename(), -1, kFiles, Shape::kCookie);
   std::string log;
   int result = Execute({ "unzip", "-q", "-o", "-d", target, path }, &log);
   OwnTree(target);
@@ -159,50 +160,102 @@ void Extract(App& app, const std::string& path) {
   if (result != 0) Fail(app, log.empty() ? "The zip is damaged." : log);
 }
 
+void Rename(App& app, std::set<std::string>& selected) {
+  if (selected.size() != 1) return app.Toast("Select one item to rename");
+  Rename(app, *selected.begin());
+  selected.clear();
+}
+
+bool Writable(App& app, const std::string& dir) {
+  if (access(dir.c_str(), W_OK) == 0) return true;
+  bool internal = android::base::StartsWith(dir, "/data/") && DataReadOnly();
+  bool open = false;
+  app.Show([&](Frame& frame) {
+    frame.Hero(Shape::kScallop, kMount, Icon::kEditOff, "Read only",
+               internal ? "Internal storage cannot be edited until you turn on Allow changes."
+                        : "This folder cannot be edited.");
+    std::vector<DockButton> buttons{ { "Back", [&] { app.Back(); }, !internal } };
+    if (internal) {
+      buttons.push_back({ "Open Mount", [&] {
+                           open = true;
+                           app.Back();
+                         }, true });
+    }
+    frame.Dock(kMount, buttons);
+  });
+  if (open) MountPage(app);
+  return false;
+}
+
 void MorePage(App& app, const std::string& dir, std::set<std::string>& selected,
               std::string& filter) {
-  bool writable = access(dir.c_str(), W_OK) == 0;
   app.Show([&](Frame& frame) {
     frame.Header(kFiles, "File actions", selected.empty() ? "Nothing selected" : Describe(selected),
-                 Icon::kFolderOpen);
-    std::vector<Item> items;
-    auto add = [&](Icon icon, const char* title, const char* subtitle, std::function<void()> run) {
-      items.push_back({ icon, title, subtitle, [&app, run] {
-                         run();
-                         app.Back();
-                       } });
+                 Icon::kMoreHoriz, Shape::kCookie);
+    auto add = [&](std::vector<Item>& items, Icon icon, const Tone& tone, const char* title,
+                   const std::string& subtitle, std::function<void()> run) {
+      items.push_back({ icon, title, subtitle,
+                        [&app, run] {
+                          run();
+                          app.Back();
+                        },
+                        std::nullopt, nullptr, false, &tone });
     };
+    std::vector<Item> items;
     if (selected.size() == 1) {
       const std::string path = *selected.begin();
       std::error_code ec;
       if (fs::is_regular_file(path, ec)) {
-        add(Icon::kDescription, "View as text", "First 256 KB", [&, path] { ViewText(app, path); });
-        add(Icon::kVerified, "SHA-256", "Check the file", [&, path] { Checksum(app, path); });
-        if (writable && android::base::EndsWithIgnoreCase(path, ".zip")) {
-          add(Icon::kFolderZip, "Extract", "Into a new folder here",
-              [&, path] { Extract(app, path); });
+        add(items, Icon::kDescription, kTerminal, "View as text", "First 256 KB",
+            [&, path] { ViewText(app, path); });
+        add(items, Icon::kVerified, kBackup, "SHA-256", "Check a download",
+            [&, path] { Checksum(app, path); });
+        if (android::base::EndsWithIgnoreCase(path, ".zip")) {
+          add(items, Icon::kFolderZip, kInstall, "Extract", "Into a new folder here", [&, path] {
+            if (Writable(app, dir)) Extract(app, path);
+          });
         }
       }
-      if (writable) {
-        add(Icon::kEdit, "Rename", "", [&, path] {
-          Rename(app, path);
+    }
+    if (!selected.empty()) {
+      add(items, Icon::kKey, kMount, "Access", "Numbers such as 644", [&] {
+        if (Writable(app, dir)) Permissions(app, selected);
+      });
+      frame.List(kFiles, items);
+    }
+    frame.Label("This folder");
+    std::vector<Item> folder;
+    add(folder, Icon::kSelectAll, kFiles, "Select all", "", [&] {
+      for (const auto& entry : List(dir)) {
+        if (strcasestr(entry.name.c_str(), filter.c_str())) selected.insert(entry.path);
+      }
+    });
+    if (!selected.empty()) {
+      add(folder, Icon::kClose, kFiles, "Clear selection", "", [&] { selected.clear(); });
+    }
+    add(folder, Icon::kFilterList, kFiles, "Filter by name",
+        filter.empty() ? "Every file is shown" : "Showing names with " + filter, [&] {
+          if (auto text = app.Prompt("Filter", filter, false, kFiles, "Show names containing")) {
+            filter = *text;
+          }
           selected.clear();
         });
-      }
-    }
-    if (writable && !selected.empty()) {
-      add(Icon::kTune, "Permissions", "", [&] { Permissions(app, selected); });
-    }
-    add(Icon::kPlaylistAddCheck, "Select all", "In this folder", [&] {
-      for (const auto& entry : List(dir)) selected.insert(entry.path);
-    });
-    if (!selected.empty()) add(Icon::kClose, "Clear selection", "", [&] { selected.clear(); });
-    add(Icon::kList, "Filter by name", filter.empty() ? "Show every file" : filter.c_str(), [&] {
-      if (auto text = app.Prompt("Show names containing", filter)) filter = *text;
-      selected.clear();
-    });
-    frame.List(kFiles, items);
+    frame.List(kFiles, folder);
   });
+}
+
+Icon FileIcon(const Entry& entry) {
+  if (entry.directory) return Icon::kFolder;
+  auto ends = [&](std::initializer_list<const char*> types) {
+    return std::any_of(types.begin(), types.end(), [&](const char* type) {
+      return android::base::EndsWithIgnoreCase(entry.name, type);
+    });
+  };
+  if (ends({ ".zip", ".gz", ".tar", ".7z", ".rar" })) return Icon::kFolderZip;
+  if (ends({ ".mp3", ".flac", ".ogg", ".m4a", ".wav" })) return Icon::kMusicNote;
+  if (ends({ ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic" })) return Icon::kImage;
+  if (ends({ ".img", ".iso" })) return Icon::kAlbum;
+  return Icon::kDescription;
 }
 
 }  // namespace
@@ -213,105 +266,124 @@ void FilesPage(App& app) {
   std::string filter;
   std::set<std::string> selected;
   std::set<std::string> clipboard;
+  std::vector<Entry> entries;
+  std::string listed;
   bool moving = false;
   app.Show([&](Frame& frame) {
     auto storage = app.CurrentStorage();
-    if (storage && storage->path != root) {
-      root = storage->path;
-      dir = root;
+    auto open = [&](const std::string& path) {
+      dir = path;
       selected.clear();
       filter.clear();
+      listed.clear();
+    };
+    if (storage && storage->path != root) {
+      root = storage->path;
+      open(root);
     }
-    frame.Header(kFiles, "Files", storage ? storage->label + dir.substr(root.size()) : "No storage",
-                 Icon::kFolderOpen);
+    if (listed != dir) {
+      entries = List(dir);
+      listed = dir;
+    }
+    std::string title = !selected.empty() ? std::to_string(selected.size()) + " selected"
+                        : dir == root     ? "Files"
+                                          : fs::path(dir).filename().string();
+    frame.Header(kFiles, title, storage ? storage->label : "No storage", Icon::kFolderOpen,
+                 Shape::kCookie);
+    frame.Path(kFiles, root, dir, open);
     std::vector<Item> items;
-    items.push_back({ Icon::kSdCard, "Storage", storage ? storage->label : "",
-                      [&] { app.PickStorage(); } });
-    if (dir != root) {
-      items.push_back({ Icon::kFolderOpen, "Up one folder", "", [&] {
-                         dir = fs::path(dir).parent_path();
-                         selected.clear();
-                         filter.clear();
-                       } });
-    }
-    for (const auto& entry : List(dir)) {
+    for (const auto& entry : entries) {
       if (strcasestr(entry.name.c_str(), filter.c_str()) == nullptr) continue;
       auto select = [&, path = entry.path] {
         if (!selected.erase(path)) selected.insert(path);
       };
-      std::function<void()> open = select;
-      if (entry.directory) {
-        open = [&, path = entry.path] {
-          dir = path;
-          selected.clear();
-          filter.clear();
-        };
-      }
-      Item item{ entry.directory ? Icon::kFolder : Icon::kDescription, entry.name,
-                 entry.directory ? "Folder" : HumanSize(entry.size), open };
-      item.checked = selected.count(entry.path) > 0;
-      item.end_action = select;
-      items.push_back(std::move(item));
+      std::function<void()> action = select;
+      if (entry.directory && selected.empty()) action = [open, path = entry.path] { open(path); };
+      items.push_back({ FileIcon(entry), entry.name,
+                        entry.directory ? "Folder" : HumanSize(entry.size), action,
+                        selected.count(entry.path) > 0, select, false,
+                        entry.directory ? &kFiles : &kTerminal });
     }
-    frame.List(kFiles, items);
+    if (items.empty()) {
+      frame.Empty(filter.empty() ? "This folder is empty" : "No names contain " + filter);
+    } else {
+      frame.List(kFiles, items);
+    }
 
-    bool writable = access(dir.c_str(), W_OK) == 0;
-    bool paste = writable && !clipboard.empty();
-    frame.Bottom(paste ? 148 : 74);
-    if (paste) {
-      frame.Button("Paste " + Describe(clipboard), Icon::kContentPaste, kFiles.accent,
-                   kFiles.on_accent, [&] {
-                     ShowWorking(app, moving ? "Moving" : "Copying", Describe(clipboard), -1);
-                     std::string error;
-                     for (const auto& path : clipboard) {
-                       error = Paste(path, dir, moving);
-                       if (!error.empty()) {
-                         error = fs::path(path).filename().string() + ": " + error;
-                         break;
-                       }
-                     }
-                     clipboard.clear();
-                     app.ResetInput();
-                     Fail(app, error);
-                   });
-    }
-    auto take = [&](bool move) {
-      if (selected.empty()) return;
-      clipboard = selected;
-      moving = move;
-      selected.clear();
+    auto more = [&] {
+      MorePage(app, dir, selected, filter);
+      listed.clear();
     };
-    std::vector<std::pair<Icon, std::pair<std::string, std::function<void()>>>> actions;
-    actions.push_back({ Icon::kContentCopy, { "Copy", [take] { take(false); } } });
-    if (writable) {
-      actions.push_back({ Icon::kDriveFileMove, { "Move", [take] { take(true); } } });
-      actions.push_back({ Icon::kDelete, { "Delete", [&] {
-        if (selected.empty()) return;
-        if (!app.Confirm("Delete?", "This permanently deletes " + Describe(selected) + ".",
-                         "Hold power for 3 seconds to delete", Icon::kDeleteForever)) {
-          return;
-        }
-        std::error_code ec;
-        std::string error;
-        for (const auto& path : selected) {
-          fs::remove_all(path, ec);
-          clipboard.erase(path);
-          if (ec) error = ec.message();
-        }
+    if (!selected.empty()) {
+      auto take = [&](bool move) {
+        clipboard = selected;
+        moving = move;
         selected.clear();
-        sync();
+        app.Toast(move ? "Open a folder, then move" : "Open a folder, then paste");
+      };
+      frame.Actions({
+          { Icon::kContentCopy, "Copy", [take] { take(false); } },
+          { Icon::kDriveFileMove, "Move", [&, take] {
+             if (Writable(app, dir)) take(true);
+           } },
+          { Icon::kEdit, "Rename", [&] {
+             if (Writable(app, dir)) Rename(app, selected);
+             listed.clear();
+           } },
+          { Icon::kDelete, "Delete", [&] {
+             if (!Writable(app, dir) ||
+                 !app.Confirm("Delete " + Describe(selected) + "?", "It cannot be undone.",
+                              "Hold to delete", Icon::kDelete)) {
+               return;
+             }
+             std::error_code ec;
+             std::string error;
+             for (const auto& path : selected) {
+               fs::remove_all(path, ec);
+               clipboard.erase(path);
+               if (ec) error = ec.message();
+             }
+             selected.clear();
+             listed.clear();
+             sync();
+             if (error.empty()) app.Toast("Deleted");
+             Fail(app, error);
+           } },
+          { Icon::kMoreHoriz, "More", more },
+      });
+    } else if (!clipboard.empty()) {
+      frame.Dock(kFiles, { { "Cancel", [&] { clipboard.clear(); } },
+                           { (moving ? "Move " : "Paste ") + Describe(clipboard) + " here", [&] {
+        if (!Writable(app, dir)) return;
+        ShowWorking(app, moving ? "Moving" : "Copying", Describe(clipboard), -1, kFiles,
+                    Shape::kCookie);
+        std::string error;
+        for (const auto& path : clipboard) {
+          error = Paste(path, dir, moving);
+          if (!error.empty()) {
+            error = fs::path(path).filename().string() + ": " + error;
+            break;
+          }
+        }
+        clipboard.clear();
+        listed.clear();
+        app.ResetInput();
+        if (error.empty()) app.Toast(moving ? "Moved" : "Copied");
         Fail(app, error);
-      } } });
-      actions.push_back({ Icon::kCreateNewFolder, { "New", [&] {
-        auto name = app.Prompt("New folder", "");
+      }, true } });
+    } else {
+      frame.Dock(kFiles, { { "Storage", [&] { app.PickStorage(); } },
+                           { "More", more },
+                           { "New folder", [&] {
+        if (!Writable(app, dir)) return;
+        auto name = app.Prompt("New folder", "", false, kFiles);
         if (!ValidName(name)) return;
         std::string path = dir + "/" + *name;
         if (mkdir(path.c_str(), 0775) != 0) return Fail(app, strerror(errno));
         OwnByMedia(path);
-      } } });
+        listed.clear();
+      }, true } });
     }
-    actions.push_back({ Icon::kTune, { "More", [&] { MorePage(app, dir, selected, filter); } } });
-    frame.Actions(actions);
   });
 }
 

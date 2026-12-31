@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include <memory>
+#include <vector>
 
 #include <android-base/properties.h>
 

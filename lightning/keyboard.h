@@ -10,6 +10,9 @@
 
 namespace lightning {
 
-void Keyboard(Frame& frame, int& layer, std::string& text, const std::function<void()>& enter);
+constexpr float kKeyboardHeight = 230;
+
+void Keyboard(Frame& frame, const Tone& tone, int& layer, std::string& text,
+              const std::string& done, const std::function<void()>& enter);
 
 }  // namespace lightning
