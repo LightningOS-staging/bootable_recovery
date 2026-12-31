@@ -242,6 +242,7 @@ cc_binary {
         "lightning_icons.png",
         "lightning_mono.png",
         "lightning_regular.png",
+        "lightning_title.png",
         "minadbd",
         "mke2fs.conf.recovery",
         "mke2fs.recovery",

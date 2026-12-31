@@ -20,19 +20,14 @@ namespace lightning {
 
 namespace {
 
-constexpr const char* kShapeCookie =
-    "M50 4L54 5L57 8L60 11L63 13L67 14L71 13L76 13L80 15L82 18L83 23L83 27L84 30L86 33L90 35"
-    "L93 38L95 42L95 46L92 50L90 53L88 57L89 60L90 65L91 69L90 73L87 76L83 77L78 78L75 80L73 83"
-    "L71 87L69 91L66 93L62 93L57 92L53 90L50 89L47 90L43 92L38 93L34 93L31 91L29 87L27 83L25 80"
-    "L22 78L17 77L13 76L10 73L9 69L10 65L11 60L12 57L10 53L8 50L5 46L5 42L7 38L10 35L14 33L16 31"
-    "L17 27L17 23L18 18L20 15L24 13L29 13L33 14L37 13L40 11L43 8L46 5Z";
-constexpr const char* kShapeSunny =
-    "M50 4L54 5L57 8L61 10L64 10L69 9L73 10L76 13L77 18L79 21L82 23L87 24L90 27L91 31L90 36"
-    "L90 39L92 43L95 46L96 50L95 54L92 57L90 61L90 64L91 69L90 73L87 76L82 77L79 79L77 82L76 87"
-    "L73 90L69 91L64 90L61 90L57 92L54 95L50 96L46 95L43 92L39 90L36 90L31 91L27 90L24 87L23 82"
-    "L21 79L18 77L13 76L10 73L9 69L10 64L10 61L8 57L5 54L4 50L5 46L8 43L10 39L10 36L9 31L10 27"
-    "L13 24L18 23L21 21L23 18L24 13L27 10L31 9L36 10L39 10L43 8L46 5Z";
-constexpr const char* kShapeGem = "M50 4L92 30L92 70L50 96L8 70L8 30Z";
+struct Curve {
+  int petals;
+  float depth;
+};
+
+constexpr Curve kCurves[] = {
+  { 9, 0.055f }, { 8, 0.09f }, { 6, 0.09f }, { 4, 0.13f }, { 12, 0.045f }, { 3, 0.1f },
+};
 
 struct Atlas {
   std::unique_ptr<GRSurface> surface;
@@ -40,7 +35,7 @@ struct Atlas {
 };
 
 std::mutex g_cache_mutex;
-Atlas g_fonts[3];
+Atlas g_fonts[4];
 std::unique_ptr<GRSurface> g_icons;
 std::map<std::tuple<int, int, int>, std::shared_ptr<GRSurface>> g_cache;
 
@@ -105,17 +100,12 @@ std::shared_ptr<GRSurface> ShapeMask(Shape shape, int size) {
   auto found = g_cache.find(key);
   if (found != g_cache.end()) return found->second;
 
-  const char* path = shape == Shape::kCookie  ? kShapeCookie
-                     : shape == Shape::kSunny ? kShapeSunny
-                                              : kShapeGem;
+  const Curve& curve = kCurves[static_cast<int>(shape)];
   std::vector<std::pair<float, float>> points;
-  for (const char* p = path; *p && *p != 'Z';) {
-    if (*p == 'M' || *p == 'L' || *p == ' ') ++p;
-    char* end;
-    float x = strtof(p, &end);
-    float y = strtof(end, &end);
-    points.emplace_back(x * size / 100, y * size / 100);
-    p = end;
+  for (int i = 0; i < 180; ++i) {
+    float angle = i * static_cast<float>(M_PI) / 90;
+    float radius = size * 0.47f * (1 - curve.depth + curve.depth * cosf(curve.petals * angle));
+    points.emplace_back(size / 2.0f + radius * sinf(angle), size / 2.0f - radius * cosf(angle));
   }
 
   auto mask = NewMask(size, size);
@@ -192,8 +182,9 @@ bool Canvas::LoadAssets() {
     { "lightning_regular", &kRegularMetrics },
     { "lightning_bold", &kBoldMetrics },
     { "lightning_mono", &kMonoMetrics },
+    { "lightning_title", &kTitleMetrics },
   };
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     g_fonts[i] = { LoadAlpha(fonts[i].first), fonts[i].second };
     if (!g_fonts[i].surface ||
         g_fonts[i].surface->width <

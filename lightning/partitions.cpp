@@ -13,6 +13,8 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <vector>
 
@@ -161,7 +163,7 @@ bool CopyImage(const std::string& source, bool source_gzip, const std::string& t
       ok = android::base::WriteFully(plain, buffer.data(), n);
     }
     total += n;
-    if (progress) progress(total);
+    if (progress && !progress(total)) ok = false;
   }
 
   if (in && gzclose(in) != Z_OK) ok = false;
@@ -265,22 +267,25 @@ void OwnTree(const std::string& path) {
   }
 }
 
-void ShowWorking(App& app, const std::string& title, const std::string& detail, int percent) {
-  std::vector<Hit> hits;
-  Canvas canvas;
-  Frame frame(app, canvas, hits);
-  float cx = frame.left + frame.width / 2;
-  canvas.DrawShape(Shape::kSunny, cx, 260, 220, kInstall.container);
-  if (percent < 0) {
-    canvas.DrawIcon(Icon::kHistory, cx, 260, 80, kText);
-  } else {
-    canvas.TextCentered(cx, 224, std::to_string(percent) + "%", 52, kText, Font::kBold);
+void ShowWorking(App& app, const std::string& title, const std::string& detail, int percent,
+                 const Tone& tone, Shape shape, bool cancel) {
+  static std::string current;
+  static std::chrono::steady_clock::time_point started;
+  auto now = std::chrono::steady_clock::now();
+  if (current != title + detail || percent <= 0) {
+    current = title + detail;
+    started = now;
   }
-  canvas.TextCentered(cx, 410, Canvas::Fit(title, frame.width, 22, Font::kBold), 22, kText,
-                      Font::kBold);
-  canvas.TextCentered(cx, 448, Canvas::Fit(detail, frame.width, 14), 14, kDim);
-  canvas.TextCentered(cx, 500, "Do not power off the phone", 14, kWipe.accent, Font::kBold);
-  app.Present(std::move(canvas), 0);
+  std::string left;
+  int seconds = std::chrono::duration_cast<std::chrono::seconds>(now - started).count();
+  if (percent > 3 && seconds > 2) {
+    int remaining = std::max(1, seconds * (100 - percent) / percent);
+    left = remaining > 90 ? std::to_string(remaining / 60 + 1) + " min left"
+                          : std::to_string(remaining) + " s left";
+  }
+  Work work{ &tone, shape, title, detail, percent, percent < 0 ? "Working" : detail, left, {},
+             cancel };
+  app.ui->SetPainter([work](const ScreenRecoveryUI::Live&) { PaintWork(work); });
 }
 
 }  // namespace lightning

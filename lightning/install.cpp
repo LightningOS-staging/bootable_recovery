@@ -81,17 +81,18 @@ bool ChecksumAccepted(App& app, const std::string& path) {
   bool ok = CopyImage(path, false, "", false, nullptr, &actual, [&](uint64_t done) {
     int percent = size ? done * 100 / size : 0;
     if (percent != last) ShowWorking(app, "Checking file", name, last = percent);
+    return true;
   });
   app.ResetInput();
   if (ok && actual == expected) return true;
-  app.Message(Shape::kGem, kWipe, Icon::kWarning, "File is damaged",
+  app.Message(Shape::kTriangle, kWipe, Icon::kWarning, "File is damaged",
               name + " does not match its SHA-256 file. Nothing was installed.");
   return false;
 }
 
 void FlashImage(App& app, const Entry& image) {
   if (!app.trusted) {
-    app.Message(Shape::kGem, kWipe, Icon::kWarning, "Bootloader locked",
+    app.Message(Shape::kTriangle, kWipe, Icon::kWarning, "Bootloader locked",
                 "Unlock the bootloader to flash images.");
     return;
   }
@@ -107,7 +108,7 @@ void FlashImage(App& app, const Entry& image) {
 
   std::optional<std::string> chosen;
   app.Show([&](Frame& frame) {
-    frame.Header(kInstall, "Flash image", image.name, Icon::kAlbum);
+    frame.Header(kMount, "Flash image", image.name, Icon::kAlbum, Shape::kScallop);
     std::vector<Item> items;
     for (const auto& target : targets) {
       if (!android::base::StartsWith(magic, target.magic)) continue;
@@ -120,11 +121,12 @@ void FlashImage(App& app, const Entry& image) {
                         } });
     }
     if (items.empty()) {
-      frame.Hero(Shape::kGem, kWipe, Icon::kWarning, "No matching partition",
-                 "This file is not a boot, dtbo or vbmeta image that fits this phone.");
+      frame.Empty("This file is not a boot, dtbo or vbmeta image that fits this phone.");
     } else {
-      frame.Label("CHOOSE THE PARTITION");
-      frame.List(kInstall, items);
+      frame.Label("Choose the partition");
+      frame.List(kMount, items);
+      frame.Note("A wrong image can stop the phone from starting. Keep a backup of the partition.");
+      frame.Dock(kMount, { { "Back up first", [&] { BackupPage(app); } } });
     }
   });
   if (!chosen || app.Leaving()) return;
@@ -132,57 +134,29 @@ void FlashImage(App& app, const Entry& image) {
   if (!device) return;
   if (!ChecksumAccepted(app, image.path)) return;
   if (!app.Confirm("Flash " + DeviceLabel(*device) + "?",
-                   image.name + " replaces this partition. A wrong image can stop the phone from booting.",
-                   "Hold power for 3 seconds to flash", Icon::kWarning)) {
+                   image.name + " replaces this partition. A wrong image can stop the phone from starting.",
+                   "Hold to flash", Icon::kAlbum, kMount, Shape::kScallop)) {
     return;
   }
   int last = -1;
   std::string error;
   bool ok = WritePartition(image.path, false, *device, "", [&](uint64_t done) {
     int percent = image.size ? done * 100 / image.size : 0;
-    if (percent != last) ShowWorking(app, "Flashing " + *chosen, image.name, last = percent);
+    if (percent != last) ShowWorking(app, "Flashing " + *chosen, image.name, last = percent, kMount, Shape::kScallop);
+    return true;
   }, &error);
   app.ResetInput();
   app.Message(Shape::kSunny, ok ? kBackup : kWipe, ok ? Icon::kCheck : Icon::kWarning,
-              ok ? "Flashed" : "Flash failed", ok ? image.name : error);
+              ok ? "Flashed" : "Not flashed",
+              ok ? image.name + " was written to " + DeviceLabel(*device) + "." : error);
 }
 
 void DrawInstalling(App& app, const std::string& name, size_t index, size_t count) {
   app.ui->SetPainter([name, index, count](const ScreenRecoveryUI::Live& live) {
-    Canvas canvas;
-    float column = std::min(Canvas::Width(), 520.0f);
-    float left = (Canvas::Width() - column) / 2 + 16;
-    float width = column - 32;
-    float cx = left + width / 2;
     int percent = std::clamp(static_cast<int>(live.progress * 100), 0, 100);
-    canvas.DrawShape(Shape::kSunny, cx, 160, 220, kInstall.container);
-    canvas.TextCentered(cx, 112, std::to_string(percent) + "%", 56, kText, Font::kBold);
-    canvas.TextCentered(cx, 190,
-                        android::base::StringPrintf("%zu of %zu", index + 1, count), 13, kDim);
-    canvas.TextCentered(cx, 288, Canvas::Fit(name, width, 20, Font::kBold), 20, kText, Font::kBold);
-    canvas.Round({ left, 336, width, 6 }, 3, kHigh);
-    float filled = width * percent / 100;
-    float phase = std::chrono::duration<float>(std::chrono::steady_clock::now().time_since_epoch() %
-                                               std::chrono::seconds(1))
-                      .count() *
-                  2 * static_cast<float>(M_PI);
-    float column_width = 2 / Canvas::Unit();
-    for (float x = 0; x < filled; x += column_width) {
-      canvas.Fill({ left + x, 336 + 4 * sinf(x / 5.1f - phase), column_width, 6 }, kInstall.accent);
-    }
-    float top = 364;
-    float height = std::max(120.0f, Canvas::Height() - top - 16);
-    canvas.Round({ left, top, width, height }, 24, kBlack);
-    size_t rows = (height - 32) / 18;
-    size_t first = live.log.size() > rows ? live.log.size() - rows : 0;
-    float y = top + 16;
-    for (size_t i = first; i < live.log.size(); ++i) {
-      size_t fit = std::max(1.0f, (width - 32) / Canvas::Measure("m", 11, Font::kMono));
-      canvas.Text(left + 16, y, live.log[i].substr(0, fit), 11, Rgb(0x9fe0a8), Font::kMono);
-      y += 18;
-    }
-    Canvas::Clear(kBackground);
-    canvas.Replay(0);
+    std::string step = count > 1 ? android::base::StringPrintf("%zu of %zu", index + 1, count) : "";
+    PaintWork({ &kInstall, Shape::kSunny, "Installing", name, percent, "Writing the package", step,
+                { live.log.begin(), live.log.end() } });
   });
 }
 
@@ -196,33 +170,41 @@ bool SignatureAccepted(App& app, const std::string& path) {
   app.ui->SetProgressType(RecoveryUI::EMPTY);
   return verified ||
          app.Confirm("Signature not verified",
-                     "This zip is not signed with this ROM's key. Install it only if you trust it.",
-                     "Hold power for 3 seconds to install", Icon::kWarning);
+                     "This zip is not signed with this system's key. Install it only if you trust it.",
+                     "Hold to install", Icon::kGppMaybe);
 }
 
 void ShowResult(App& app, bool ok, const std::string& summary) {
   app.Show([&](Frame& frame) {
-    frame.y = 80;
-    frame.Hero(Shape::kSunny, ok ? kBackup : kWipe, ok ? Icon::kCheck : Icon::kWarning,
-               ok ? "Installed" : "Install failed", summary);
-    frame.Bottom(300);
-    frame.Button("Reboot system", Icon::kRestartAlt, kBackup.accent, kBackup.on_accent,
-                 [&] { app.Leave(Device::REBOOT); });
+    frame.Hero(ok ? Shape::kCookie : Shape::kTriangle, ok ? kBackup : kWipe,
+               ok ? Icon::kCheck : Icon::kClose, ok ? "Installed" : "Not installed", summary,
+               ok ? 156 : 89);
     std::vector<Item> items;
-    items.push_back({ Icon::kDeleteSweep, "Wipe cache and Dalvik", "", [&] { WipePage(app); } });
-    items.push_back({ Icon::kDescription, "View install log", "", [&] {
-                       std::string log;
-                       android::base::ReadFileToString("/tmp/recovery.log", &log);
-                       app.View("Install log", log);
-                     } });
-    items.push_back({ Icon::kHome, "Back to home", "", [&] { app.Back(); } });
+    if (ok) {
+      items.push_back({ Icon::kDeleteSweep, "Wipe cache", "Good after a big update",
+                        [&] { WipePage(app); }, std::nullopt, nullptr, false, &kWipe });
+    }
+    items.push_back({ Icon::kDescription, "View the log", ok ? "" : "See where it stopped",
+                      [&] {
+                        std::string log;
+                        android::base::ReadFileToString("/tmp/recovery.log", &log);
+                        app.View("Install log", log);
+                      },
+                      std::nullopt, nullptr, false, &kTerminal });
     frame.List(kAdvanced, items);
+    const Tone& tone = ok ? kBackup : kWipe;
+    if (ok) {
+      frame.Dock(tone, { { "Home", [&] { app.Back(); } },
+                         { "Restart system", [&] { app.Leave(Device::REBOOT); }, true } });
+    } else {
+      frame.Dock(tone, { { "Back", [&] { app.Back(); }, true } });
+    }
   });
 }
 
 InstallResult ReceiveSideload(App& app, Device::BuiltinAction* reboot_action) {
   *app.save_log = true;
-  DrawInstalling(app, "ADB sideload", 0, 1);
+  DrawInstalling(app, "Run adb sideload with the zip on the computer", 0, 1);
   InstallResult result = ApplyFromAdb(app.device, false, reboot_action);
   app.ui->SetProgressType(RecoveryUI::EMPTY);
   app.ResetInput();
@@ -277,40 +259,43 @@ void Flash(App& app, std::vector<std::string>& queue, bool reboot) {
 void Queue(App& app, std::vector<std::string>& queue) {
   bool reboot = false;
   app.Show([&](Frame& frame) {
-    frame.Header(kInstall, "Ready to flash",
-                 android::base::StringPrintf("%zu files, flashed in this order", queue.size()),
-                 Icon::kPlaylistAddCheck);
+    frame.Header(kInstall, "Ready to install",
+                 android::base::StringPrintf("%zu file%s", queue.size(), queue.size() == 1 ? "" : "s"),
+                 Icon::kPlaylistAddCheck, Shape::kSunny);
+    frame.Label("In this order");
     std::vector<Item> items;
     for (size_t i = 0; i < queue.size(); ++i) {
       std::error_code ec;
       uint64_t size = fs::file_size(queue[i], ec);
-      items.push_back({ Icon::kFolderZip, fs::path(queue[i]).filename(),
-                        (ec ? std::string("?") : HumanSize(size)) + " - tap to remove",
-                        [&, i] {
-                          queue.erase(queue.begin() + i);
-                          if (queue.empty()) app.Back();
-                        },
-                        std::nullopt, std::to_string(i + 1) });
+      Item item{ Icon::kFolderZip, fs::path(queue[i]).filename(),
+                 (i ? "Installs next, " : "Installs first, ") + (ec ? std::string("?") : HumanSize(size)),
+                 nullptr };
+      if (i) {
+        item.buttons.emplace_back(Icon::kArrowUpward, [&, i] { std::swap(queue[i - 1], queue[i]); });
+      }
+      item.buttons.emplace_back(Icon::kClose, [&, i] {
+        queue.erase(queue.begin() + i);
+        if (queue.empty()) app.Back();
+      });
+      items.push_back(std::move(item));
     }
     frame.List(kInstall, items);
+    frame.Label("Options");
     std::vector<Item> options;
-    options.push_back({ Icon::kVerified, "Check zip signature", "",
+    options.push_back({ Icon::kVerified, "Check signatures", "Asks before an unsigned zip",
                         [&] {
                           app.settings.check_signature = !app.settings.check_signature;
                           app.settings.Save();
                         },
-                        app.settings.check_signature });
-    options.push_back({ Icon::kRestartAlt, "Reboot when finished", "Only if every zip installs",
-                        [&] { reboot = !reboot; }, reboot });
-    options.push_back({ Icon::kAdd, "Add another file", "", [&] { app.Back(); } });
+                        app.settings.check_signature, nullptr, true, &kBackup });
+    options.push_back({ Icon::kRestartAlt, "Restart when finished", "Only if everything installs",
+                        [&] { reboot = !reboot; }, reboot, nullptr, true, &kReboot });
     frame.List(kInstall, options);
-    frame.Bottom(74);
-    frame.Button("Swipe or press power to flash", Icon::kBolt, kInstall.accent, kInstall.on_accent,
-                 [&] {
-                   Flash(app, queue, reboot);
-                   app.Back();
-                 },
-                 true);
+    frame.Dock(kInstall, { { "Add", [&] { app.Back(); } },
+                           { "Hold to install", [&] {
+                              Flash(app, queue, reboot);
+                              app.Back();
+                            }, true, !queue.empty(), 1200 } });
   });
 }
 
@@ -342,6 +327,8 @@ void SideloadPage(App& app) {
 
 void InstallPage(App& app) {
   std::vector<std::string> queue;
+  std::vector<Entry> entries;
+  std::string listed;
   std::string dir;
   std::string root;
   app.Show([&](Frame& frame) {
@@ -352,49 +339,58 @@ void InstallPage(App& app) {
       std::error_code ec;
       if (fs::is_directory(root + "/Download", ec)) dir += "/Download";
     }
-    frame.Header(kInstall, "Install",
-                 storage ? storage->label + dir.substr(root.size()) : "No storage",
-                 Icon::kSystemUpdateAlt);
+    if (listed != dir) {
+      entries = ListImages(dir);
+      listed = dir;
+    }
+    frame.Header(kInstall, "Install", "Tap zips in the order you want them", Icon::kBolt,
+                 Shape::kSunny);
+    frame.Path(kInstall, root, dir, [&](const std::string& path) { dir = path; });
     std::vector<Item> items;
-    items.push_back({ Icon::kSdCard, "Storage", storage ? storage->label : "",
-                      [&] { app.PickStorage(); } });
-    if (dir != root) {
-      items.push_back({ Icon::kFolderOpen, "Up one folder", "",
-                        [&] { dir = fs::path(dir).parent_path(); } });
-    }
-    bool found = false;
-    for (const auto& entry : ListImages(dir)) {
-      found |= !entry.directory;
+    for (const auto& entry : entries) {
       bool zip = android::base::EndsWithIgnoreCase(entry.name, ".zip");
-      items.push_back({ entry.directory ? Icon::kFolder : zip ? Icon::kFolderZip : Icon::kAlbum,
-                        entry.name, entry.directory ? "Folder" : HumanSize(entry.size),
-                        [&, entry, zip] {
-                          if (entry.directory) {
-                            dir = entry.path;
-                          } else if (zip) {
-                            if (std::find(queue.begin(), queue.end(), entry.path) == queue.end()) {
-                              queue.push_back(entry.path);
+      if (entry.directory) {
+        items.push_back({ Icon::kFolder, entry.name, "Folder", [&, path = entry.path] { dir = path; },
+                          std::nullopt, nullptr, false, &kFiles });
+      } else if (zip) {
+        auto at = std::find(queue.begin(), queue.end(), entry.path);
+        items.push_back({ Icon::kFolderZip, entry.name, HumanSize(entry.size),
+                          [&, path = entry.path] {
+                            auto found = std::find(queue.begin(), queue.end(), path);
+                            if (found == queue.end()) {
+                              queue.push_back(path);
+                            } else {
+                              queue.erase(found);
                             }
-                            Queue(app, queue);
-                          } else {
-                            FlashImage(app, entry);
-                          }
-                        } });
+                          },
+                          at != queue.end() });
+      } else {
+        items.push_back({ Icon::kAlbum, entry.name, HumanSize(entry.size),
+                          [&, entry] { FlashImage(app, entry); }, std::nullopt, nullptr, false,
+                          &kMount });
+      }
     }
-    frame.List(kInstall, items);
-    std::string hint = found ? "" : "No zip or img files in this folder. Other files are in Files.\n";
-    for (const auto& line : Canvas::Wrap(hint + DataHint(), frame.width - 16, 13)) {
-      frame.canvas.Text(frame.left + 8, frame.y, line, 13, kDim);
-      frame.y += 20;
+    if (!items.empty()) frame.List(kInstall, items);
+    if (std::all_of(entries.begin(), entries.end(), [](const Entry& e) { return e.directory; })) {
+      frame.Empty("No zips or images in this folder. Other kinds of files are in Files.");
     }
+    frame.Label("Other ways");
     std::vector<Item> other;
-    other.push_back({ Icon::kCable, "ADB sideload", "Send a zip from your computer",
-                      [&] { SideloadPage(app); } });
+    other.push_back({ Icon::kCable, "Sideload from a computer", "Send a zip over USB",
+                      [&] { SideloadPage(app); }, std::nullopt, nullptr, false, &kAdvanced });
+    other.push_back({ Icon::kSdCard, "Storage", storage ? storage->label : "None",
+                      [&] { app.PickStorage(); }, std::nullopt, nullptr, false, &kTerminal });
+    if (!DataReadable()) {
+      other.push_back({ DataLocked() ? Icon::kLock : Icon::kWarning, "Internal storage",
+                        DataLocked() ? "Locked. Tap to unlock" : DataHint(),
+                        [&] { ExplainData(app); } });
+    }
     frame.List(kInstall, other);
     if (!queue.empty()) {
-      frame.Bottom(74);
-      frame.Button("Review queue", Icon::kPlaylistAddCheck, kInstall.accent, kInstall.on_accent,
-                   [&] { Queue(app, queue); });
+      frame.Dock(kInstall, { { "Clear", [&] { queue.clear(); } },
+                             { android::base::StringPrintf("Review %zu file%s", queue.size(),
+                                                           queue.size() == 1 ? "" : "s"),
+                               [&] { Queue(app, queue); }, true } });
     }
   });
 }

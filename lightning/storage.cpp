@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <set>
 
 #include <android-base/file.h>
 #include <android-base/stringprintf.h>
@@ -27,6 +28,7 @@ enum class Data { kReadable, kEmpty, kEncrypted, kUnavailable };
 
 std::optional<Data> g_data;
 std::optional<std::vector<Storage>> g_storages;
+std::set<std::string> g_ejected;
 
 Data ProbeData() {
   auto volume = volume_for_mount_point("/data");
@@ -72,6 +74,10 @@ bool DataReadable() {
   return State() == Data::kReadable;
 }
 
+bool DataLocked() {
+  return State() == Data::kEncrypted;
+}
+
 std::string DataState() {
   switch (State()) {
     case Data::kReadable:
@@ -95,7 +101,7 @@ std::string DataHint() {
       break;
     case Data::kEncrypted:
       reason = DecryptSupported()
-                   ? "Internal storage is locked. Tap the storage status on the home screen."
+                   ? "Internal storage is locked. Unlock it from the home screen."
                    : "Recovery cannot unlock encrypted storage on this device.";
       break;
     case Data::kUnavailable:
@@ -117,20 +123,31 @@ std::vector<Storage> Storages() {
   std::vector<Storage> storages;
   if (DataReadable()) {
     bool read_only = DataReadOnly();
-    storages.push_back({ read_only ? "Internal storage (read only)" : "Internal storage",
+    storages.push_back({ read_only ? "Internal storage, read only" : "Internal storage",
                          "/data/media/0", !read_only });
   }
   std::vector<VolumeInfo> volumes;
   VolumeManager::Instance()->getVolumeInfo(volumes);
   for (const auto& volume : volumes) {
-    if (volume.mMountable && (MountedAt(volume.mPath) ||
-                              VolumeManager::Instance()->volumeMount(volume.mId))) {
+    if (volume.mMountable &&
+        (MountedAt(volume.mPath) || (!g_ejected.count(volume.mId) &&
+                                     VolumeManager::Instance()->volumeMount(volume.mId)))) {
       storages.push_back({ volume.mLabel, volume.mPath, true });
     }
   }
-  storages.push_back({ "Temporary (lost on reboot)", "/tmp", false });
+  storages.push_back({ "Temporary, lost on restart", "/tmp", false });
   g_storages = storages;
   return storages;
+}
+
+bool SetDrive(const std::string& id, bool mounted) {
+  sync();
+  bool ok = mounted ? VolumeManager::Instance()->volumeMount(id)
+                    : VolumeManager::Instance()->volumeUnmount(id);
+  if (ok && !mounted) g_ejected.insert(id);
+  if (mounted) g_ejected.erase(id);
+  ForgetStorage();
+  return ok;
 }
 
 std::string HumanSize(uint64_t bytes) {

@@ -5,6 +5,7 @@
 
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -18,27 +19,17 @@
 namespace lightning {
 
 struct Tone {
-  Color container, accent, on_accent;
+  Color container, on_container, accent, on_accent, glass, track;
 };
 
-constexpr Tone kInstall = { Rgb(0x1c3a8f), Rgb(0xb2c5ff), Rgb(0x00174b) };
-constexpr Tone kWipe = { Rgb(0x7a1c16), Rgb(0xffb4ab), Rgb(0x410002) };
-constexpr Tone kBackup = { Rgb(0x145a20), Rgb(0x8fd98c), Rgb(0x002106) };
-constexpr Tone kRestore = { Rgb(0x0f4a48), Rgb(0x7fd4d1), Rgb(0x00201f) };
-constexpr Tone kFiles = { Rgb(0x5a4300), Rgb(0xf2c02e), Rgb(0x231a00) };
-constexpr Tone kTerminal = { Rgb(0x36485a), Rgb(0xb6c8db), Rgb(0x121c26) };
-constexpr Tone kMount = { Rgb(0x4b3291), Rgb(0xd3bbff), Rgb(0x22005d) };
-constexpr Tone kReboot = { Rgb(0x6b2c06), Rgb(0xffb68e), Rgb(0x331100) };
-constexpr Tone kAdvanced = { Rgb(0x6e1f44), Rgb(0xffb0ca), Rgb(0x3e001e) };
-constexpr Tone kSettings = { Rgb(0x384b00), Rgb(0xbfd880), Rgb(0x1a2100) };
+inline Tone kInstall, kWipe, kBackup, kRestore, kFiles, kTerminal, kMount, kReboot, kAdvanced,
+    kSettings;
+inline Color kBackground, kSurface, kHigh, kText, kDim, kOutline;
 
-constexpr Color kBackground = Rgb(0x111318);
-constexpr Color kSurface = Rgb(0x1d2026);
-constexpr Color kHigh = Rgb(0x2e3138);
-constexpr Color kText = Rgb(0xe2e2e9);
-constexpr Color kDim = Rgb(0xa9abb6);
-constexpr Color kBlack = Rgb(0x000000);
-constexpr Color kWhite = Rgb(0xffffff);
+constexpr Color kBlack = Rgb(0x0b0c10);
+constexpr Color kConsole = Rgb(0xdfe3ec);
+constexpr float kDockHeight = 88;
+constexpr int kHoldMs = 3000;
 
 struct Item {
   Icon icon;
@@ -46,50 +37,96 @@ struct Item {
   std::string subtitle;
   std::function<void()> action;
   std::optional<bool> checked;
-  std::string end;
-  std::function<void()> end_action;
+  std::function<void()> check_action;
+  bool toggle = false;
+  const Tone* tone = nullptr;
+  std::vector<std::pair<Icon, std::function<void()>>> buttons;
+};
+
+struct DockButton {
+  std::string label;
+  std::function<void()> action;
+  bool primary = false;
+  bool enabled = true;
+  int hold_ms = 0;
+};
+
+struct Action {
+  Icon icon;
+  std::string label;
+  std::function<void()> action;
 };
 
 struct Hit {
   Rect rect;
   float radius;
   std::function<void()> action;
-  bool swipe;
   bool navigation;
+  bool fixed;
+  int hold_ms;
+};
+
+struct Scene {
+  Canvas body;
+  Canvas fixed;
+  Color status;
 };
 
 class App;
 
 class Frame {
  public:
-  Frame(App& app, Canvas& canvas, std::vector<Hit>& hits);
+  Frame(App& app, Scene& scene, std::vector<Hit>& hits);
 
-  void Add(const Rect& rect, float radius, std::function<void()> action, bool swipe = false,
-           bool navigation = false);
-  void Header(const Tone& tone, const std::string& title, const std::string& subtitle, Icon icon);
+  void Add(const Rect& rect, float radius, std::function<void()> action, bool navigation = false,
+           bool fixed = false, int hold_ms = 0);
+  void Header(const Tone& tone, const std::string& title, const std::string& subtitle, Icon icon,
+              Shape shape = Shape::kCookie);
   void List(const Tone& tone, const std::vector<Item>& items);
-  void Button(const std::string& label, Icon icon, Color container, Color content,
-              std::function<void()> action, bool swipe = false);
-  void Hero(Shape shape, const Tone& tone, Icon icon, const std::string& title,
-            const std::string& body);
   void Label(const std::string& text);
-  void Actions(const std::vector<std::pair<Icon, std::pair<std::string, std::function<void()>>>>&
-                   actions);
-  void Bottom(float height);
+  void Note(const std::string& text);
+  void Empty(const std::string& text);
+  void Segments(const Tone& tone, const std::vector<std::string>& labels, int active,
+                std::function<void(int)> action);
+  void Path(const Tone& tone, const std::string& root, const std::string& dir,
+            std::function<void(const std::string&)> open);
+  void Hero(Shape shape, const Tone& tone, Icon icon, const std::string& title,
+            const std::string& body, float below = 0);
+  void Dock(const Tone& tone, const std::vector<DockButton>& buttons);
+  void Actions(const std::vector<Action>& actions);
 
   App& app;
+  Scene& scene;
   Canvas& canvas;
   float left;
   float width;
-  float y = 36;
+  float y = 50;
+  float top = 0;
+  float dock = 0;
   bool scroll_keys = false;
   bool stick_to_end = false;
   Rect pan_area{};
   std::function<void(float)> pan;
+  std::function<void(float, float, bool)> draw;
 
  private:
   std::vector<Hit>& hits_;
 };
+
+struct Work {
+  const Tone* tone;
+  Shape shape;
+  std::string title;
+  std::string detail;
+  int percent;
+  std::string left;
+  std::string right;
+  std::vector<std::string> log;
+  bool cancel = false;
+};
+
+void ApplyTheme(bool light);
+void PaintWork(const Work& work);
 
 struct Settings {
   bool vibrate = true;
@@ -97,6 +134,7 @@ struct Settings {
   int brightness = 0;
   int timezone = 0;
   int timeout = 120;
+  bool light = false;
 
   void Load();
   void Save() const;
@@ -110,12 +148,14 @@ struct Storage {
 
 void ForgetStorage();
 bool DataReadable();
+bool DataLocked();
 std::string DataState();
 std::string DataHint();
 void ExplainData(App& app);
 bool MountedAt(const std::string& point);
 bool DataReadOnly();
 std::vector<Storage> Storages();
+bool SetDrive(const std::string& id, bool mounted);
 std::string HumanSize(uint64_t bytes);
 void OwnByMedia(const std::string& path);
 
@@ -137,12 +177,17 @@ class App {
   }
 
   bool Confirm(const std::string& title, const std::string& body, const std::string& button,
-               Icon icon);
+               Icon icon, const Tone& tone = kWipe, Shape shape = Shape::kTriangle);
   void Message(Shape shape, const Tone& tone, Icon icon, const std::string& title,
                const std::string& body);
-  void View(const std::string& title, const std::string& content);
+  void View(const std::string& title, const std::string& content,
+            std::function<void()> save = nullptr);
+  void Toast(const std::string& text) {
+    toast_ = text;
+  }
   std::optional<std::string> Prompt(const std::string& title, const std::string& initial,
-                                    bool hidden = false);
+                                    bool hidden = false, const Tone& tone = kSettings,
+                                    const std::string& hint = "");
 
   std::optional<Storage> CurrentStorage();
   void SelectStorage(const std::string& path) {
@@ -151,9 +196,9 @@ class App {
   void PickStorage();
 
   void Apply();
-  void Present(Canvas canvas, float scroll);
-  void Present(std::shared_ptr<const Canvas> scene, float scroll);
+  void Present(std::shared_ptr<const Scene> scene, float scroll = 0, Canvas overlay = {});
   void ResetInput();
+  bool Cancelled();
 
   Device* device;
   ScreenRecoveryUI* ui;
@@ -170,6 +215,7 @@ class App {
   void Home(Frame& frame);
   size_t Menu(const std::vector<std::string>& headers, const std::vector<std::string>& items);
   bool NextTouch(Touch* touch);
+  bool Hold(std::shared_ptr<const Scene> scene, float scroll, const Hit& hit, bool keys);
   void Buzz();
 
   std::optional<Device::BuiltinAction> leave_;
@@ -177,6 +223,8 @@ class App {
   bool sideload_started_ = false;
   std::vector<bool*> pages_;
   std::string storage_path_;
+  std::string toast_;
+  bool jump_to_end_ = false;
 
   std::mutex touch_mutex_;
   std::deque<Touch> touches_;
