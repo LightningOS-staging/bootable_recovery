@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2018 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -24,3 +25,5 @@
 Device::BuiltinAction start_recovery(Device* device, const std::vector<std::string>& args);
 
 std::string get_build_type();
+
+bool switch_slot(Device* device, const std::string& slot);

@@ -1,4 +1,5 @@
 // Copyright (C) 2019 The Android Open Source Project
+// Copyright (C) 2026 LightningOS
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -33,6 +34,7 @@ cc_library {
         "device.cpp",
         "ethernet_device.cpp",
         "ethernet_ui.cpp",
+        "lightning_canvas.cpp",
         "screen_ui.cpp",
         "stub_ui.cpp",
         "ui.cpp",
@@ -127,4 +129,28 @@ cc_library_static {
     ],
 
     export_include_dirs: ["include"],
+}
+
+prebuilt_etc {
+    name: "lightning_regular.png",
+    src: "res-lightning/lightning_regular.png",
+    recovery: true,
+}
+
+prebuilt_etc {
+    name: "lightning_bold.png",
+    src: "res-lightning/lightning_bold.png",
+    recovery: true,
+}
+
+prebuilt_etc {
+    name: "lightning_mono.png",
+    src: "res-lightning/lightning_mono.png",
+    recovery: true,
+}
+
+prebuilt_etc {
+    name: "lightning_icons.png",
+    src: "res-lightning/lightning_icons.png",
+    recovery: true,
 }

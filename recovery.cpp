@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2007 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +30,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,6 +57,7 @@
 #include "install/snapshot_utils.h"
 #include "install/wipe_data.h"
 #include "install/wipe_device.h"
+#include "lightning/app.h"
 #include "otautil/error_code.h"
 #include "otautil/package.h"
 #include "otautil/paths.h"
@@ -201,14 +204,14 @@ std::string get_chosen_slot(Device* device) {
   size_t chosen_item = device->GetUI()->ShowMenu(
       headers, items, 0, true,
       std::bind(&Device::HandleMenuKey, device, std::placeholders::_1, std::placeholders::_2));
-  if (chosen_item < 0)
+  if (chosen_item >= items.size())
     return "";
   return items[chosen_item];
 }
 
-int set_slot(Device* device) {
-  std::string slot = get_chosen_slot(device);
-  CommandResult ret;
+bool switch_slot(Device* device, const std::string& slot) {
+  CommandResult ret{ false, "" };
+  bool switched = false;
   auto cb = [&ret](CommandResult result) { ret = result; };
   Slot sslot = (slot == "A") ? 0 : 1;
   sp<IBootControl> module = IBootControl::getService();
@@ -223,6 +226,7 @@ int set_slot(Device* device) {
       } else {
         auto result = amodule->setActiveBootSlot(sslot);
         if (result.isOk()) {
+          switched = true;
           device->GetUI()->Print("Switched slot to %s.\n", slot.c_str());
         } else {
           device->GetUI()->Print("Error changing bootloader boot slot to %s", slot.c_str());
@@ -234,13 +238,19 @@ int set_slot(Device* device) {
   } else {
       auto result = module->setActiveBootSlot(sslot, cb);
     if (result.isOk() && ret.success) {
+      switched = true;
       if (slot == "A" || slot == "B") device->GetUI()->Print("Switched slot to %s.\n", slot.c_str());
       device->GoHome();
     } else {
       if (slot == "A" || slot == "B") device->GetUI()->Print("Error changing bootloader boot slot to %s", slot.c_str());
     }
   }
-  return ret.success ? 0 : 1;
+  return switched;
+}
+
+int set_slot(Device* device) {
+  std::string slot = get_chosen_slot(device);
+  return !slot.empty() && switch_slot(device, slot) ? 0 : 1;
 }
 
 bool ask_to_continue_spl_downgrade(Device* device) {
@@ -558,16 +568,23 @@ static Device::BuiltinAction PromptAndWait(Device* device, InstallResult status)
     }
     ui->SetProgressType(RecoveryUI::EMPTY);
 
+    std::optional<Device::BuiltinAction> home_action = lightning::Run(device, &save_current_log);
+    if (home_action == Device::KEY_INTERRUPTED) {
+      return Device::KEY_INTERRUPTED;
+    }
+
 change_menu:
-    size_t chosen_item = ui->ShowMenu(
-        device->GetMenuHeaders(), device->GetMenuItems(), 0, false,
-        std::bind(&Device::HandleMenuKey, device, std::placeholders::_1, std::placeholders::_2));
+    size_t chosen_item =
+        home_action ? 0
+                    : ui->ShowMenu(device->GetMenuHeaders(), device->GetMenuItems(), 0, false,
+                                   std::bind(&Device::HandleMenuKey, device, std::placeholders::_1,
+                                             std::placeholders::_2));
     // Handle Interrupt key
     if (chosen_item == static_cast<size_t>(RecoveryUI::KeyError::INTERRUPTED)) {
       return Device::KEY_INTERRUPTED;
     }
 
-    if (chosen_item == Device::kGoBack || chosen_item == Device::kGoHome) {
+    if (!home_action && (chosen_item == Device::kGoBack || chosen_item == Device::kGoHome)) {
       device->GoHome();
       goto change_menu;
     }
@@ -575,9 +592,11 @@ change_menu:
     // Device-specific code may take some action here. It may return one of the core actions
     // handled in the switch statement below.
     Device::BuiltinAction chosen_action =
-        (chosen_item == static_cast<size_t>(RecoveryUI::KeyError::TIMED_OUT))
+        home_action ? *home_action
+        : (chosen_item == static_cast<size_t>(RecoveryUI::KeyError::TIMED_OUT))
             ? Device::REBOOT
             : device->InvokeMenuItem(chosen_item);
+    home_action.reset();
 
     switch (chosen_action) {
       case Device::MENU_BASE:
@@ -1061,7 +1080,7 @@ Device::BuiltinAction start_recovery(Device* device, const std::vector<std::stri
       ui->ShowText(true);
     }
     ui->SetSideloadAutoReboot(sideload_auto_reboot);
-    status = ApplyFromAdb(device, false /* rescue_mode */, &next_action);
+    status = lightning::Sideload(device, &next_action, &save_current_log);
     ui->Print("\nInstall from ADB complete (status: %d).\n", status);
     if (sideload_auto_reboot) {
       status = INSTALL_REBOOT;

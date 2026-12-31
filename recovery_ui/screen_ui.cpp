@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2011 The Android Open Source Project
+ * Copyright (C) 2026 LightningOS
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -826,6 +827,12 @@ std::vector<std::string> ScreenRecoveryUI::GetMenuHelpMessage() const {
 // Redraws everything on the screen. Does not flip pages. Should only be called with updateMutex
 // locked.
 void ScreenRecoveryUI::draw_screen_locked() {
+  if (painter_ && !menu_) {
+    float total = progressBarType == DETERMINATE ? progressScopeStart + progressScopeSize * progress : 0;
+    painter_({ total, batt_capacity_, charging_, log_ });
+    return;
+  }
+
   if (!show_text) {
     draw_background_locked();
     draw_foreground_locked();
@@ -957,7 +964,7 @@ void ScreenRecoveryUI::update_screen_locked() {
 // Updates only the progress bar, if possible, otherwise redraws the screen.
 // Should only be called with updateMutex locked.
 void ScreenRecoveryUI::update_progress_locked() {
-  if (show_text || !pagesIdentical) {
+  if (painter_ || show_text || !pagesIdentical) {
     draw_screen_locked();  // Must redraw the whole screen
     pagesIdentical = true;
   } else {
@@ -1063,6 +1070,8 @@ void ScreenRecoveryUI::ProgressThreadLoop() {
           redraw = true;
         }
       }
+
+      if (painter_ && progressBarType == DETERMINATE) redraw = true;
 
       if (redraw) update_progress_locked();
     }
@@ -1337,6 +1346,10 @@ void ScreenRecoveryUI::PrintV(const char* fmt, bool copy_to_stdout, va_list ap) 
   }
 
   std::lock_guard<std::mutex> lg(updateMutex);
+  for (const auto& line : android::base::Split(str, "\n")) {
+    if (!line.empty()) log_.push_back(line);
+  }
+  while (log_.size() > 200) log_.pop_front();
   if (text_rows_ > 0 && text_cols_ > 0) {
     for (const char* ptr = str.c_str(); *ptr != '\0'; ++ptr) {
       if (*ptr == '\n' || text_col_ >= text_cols_) {
@@ -1603,6 +1616,7 @@ size_t ScreenRecoveryUI::ShowMenu(std::unique_ptr<Menu>&& menu, bool menu_only,
 
   // Starts and displays the menu
   menu_ = std::move(menu);
+  menu_open_ = true;
   Redraw();
 
   int selected = menu_->selection();
@@ -1620,6 +1634,7 @@ size_t ScreenRecoveryUI::ShowMenu(std::unique_ptr<Menu>&& menu, bool menu_only,
         } else {
           LOG(INFO) << "Timed out waiting for key input; rebooting.";
           menu_.reset();
+          menu_open_ = false;
           Redraw();
           return static_cast<size_t>(KeyError::TIMED_OUT);
         }
@@ -1695,6 +1710,7 @@ size_t ScreenRecoveryUI::ShowMenu(std::unique_ptr<Menu>&& menu, bool menu_only,
   }
 
   menu_.reset();
+  menu_open_ = false;
 
   return chosen_item;
 }
@@ -1704,6 +1720,17 @@ size_t ScreenRecoveryUI::ShowMenu(const std::vector<std::string>& headers,
                                   bool menu_only,
                                   const std::function<int(int, bool)>& key_handler,
                                   bool refreshable) {
+  if (menu_presenter_ && IsTextVisible() && !IsKeyInterrupted()) {
+    std::function<void(const Live&)> painter;
+    {
+      std::lock_guard<std::mutex> lg(updateMutex);
+      painter = painter_;
+    }
+    size_t chosen = menu_presenter_(headers, items);
+    SetPainter(std::move(painter));
+    return chosen;
+  }
+
   auto menu = CreateMenu(headers, items, initial_selection);
   if (menu == nullptr) {
     return initial_selection;
@@ -1754,6 +1781,20 @@ void ScreenRecoveryUI::ShowText(bool visible) {
   show_text = visible;
   if (show_text) show_text_ever = true;
   update_screen_locked();
+}
+
+void ScreenRecoveryUI::SetPainter(std::function<void(const Live&)> painter) {
+  std::lock_guard<std::mutex> lg(updateMutex);
+  painter_ = std::move(painter);
+  if (painter_) {
+    menu_.reset();
+    menu_open_ = false;
+    update_screen_locked();
+  }
+}
+
+void ScreenRecoveryUI::SetMenuPresenter(MenuPresenter presenter) {
+  menu_presenter_ = std::move(presenter);
 }
 
 void ScreenRecoveryUI::Redraw() {
