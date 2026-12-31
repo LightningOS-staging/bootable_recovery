@@ -33,24 +33,19 @@ bool WipeDalvik() {
 }
 
 void ShowBusy(App& app) {
-  std::vector<Hit> hits;
-  Canvas canvas;
-  Frame frame(app, canvas, hits);
-  frame.y = 120;
-  frame.Hero(Shape::kSunny, kWipe, Icon::kDeleteSweep, "Wiping", "Do not power off the phone.");
-  app.Present(std::move(canvas), 0);
+  ShowWorking(app, "Wiping", "This can take a minute", -1, kWipe, Shape::kTriangle);
 }
 
 bool TypedYes(App& app, const std::string& title) {
-  auto text = app.Prompt(title, "");
+  auto text = app.Prompt(title, "", false, kWipe, "Type yes to continue");
   return text && android::base::EqualsIgnoreCase(android::base::Trim(*text), "yes");
 }
 
 void FormatData(App& app, const std::string& type) {
-  if (!TypedYes(app, "Type yes to format data") ||
+  if (!TypedYes(app, "Format data") ||
       !app.Confirm("Format data?",
-                   "This erases every app, photo and file in internal storage. It cannot be undone.",
-                   "Hold power for 3 seconds to format", Icon::kDeleteForever)) {
+                   "Every app, account, photo and file on this phone is erased, along with its encryption. It cannot be undone.",
+                   "Hold to format", Icon::kDeleteForever)) {
     return;
   }
   *app.save_log = true;
@@ -87,19 +82,19 @@ void CheckFileSystem(App& app, const std::string& point, bool resize) {
   Mounted target = mounted.value_or(Mounted{ volume->blk_device, volume->fs_type });
   if (!app.Confirm(resize ? "Resize file system?" : "Repair file system?",
                    point + " is unmounted and checked. Damaged files may be removed. Back up first.",
-                   resize ? "Hold power for 3 seconds to resize"
-                          : "Hold power for 3 seconds to repair",
+                   resize ? "Hold to resize"
+                          : "Hold to repair",
                    Icon::kHealing)) {
     return;
   }
   *app.save_log = true;
   if (!Unmount(target.device)) {
     app.ResetInput();
-    app.Message(Shape::kGem, kWipe, Icon::kWarning, "Storage is busy",
+    app.Message(Shape::kTriangle, kWipe, Icon::kWarning, "Storage is busy",
                 "Reboot recovery and try again before opening any files.");
     return;
   }
-  ShowWorking(app, resize ? "Resizing" : "Repairing", point, -1);
+  ShowWorking(app, resize ? "Resizing" : "Repairing", point, -1, kWipe, Shape::kFlower);
   std::string log;
   int result;
   if (target.type == "f2fs") {
@@ -128,7 +123,7 @@ void FileSystemPage(App& app) {
     }
   }
   app.Show([&](Frame& frame) {
-    frame.Header(kWipe, "File systems", "Repair, resize or change", Icon::kHealing);
+    frame.Header(kWipe, "File systems", "Repair, resize or change", Icon::kHealing, Shape::kTriangle);
     std::vector<Item> items;
     for (const std::string point : { "/data", "/cache" }) {
       Volume* volume = volume_for_mount_point(point);
@@ -153,7 +148,7 @@ void FileSystemPage(App& app) {
       }
     }
     if (items.empty()) {
-      frame.Label("NOTHING TO REPAIR ON THIS PHONE");
+      frame.Empty("Nothing to repair on this phone");
     } else {
       frame.List(kWipe, items);
     }
@@ -174,37 +169,48 @@ void WipePage(App& app) {
   bool system = false;
   bool vendor = false;
   app.Show([&](Frame& frame) {
-    frame.Header(kWipe, "Wipe", "Pick what to erase", Icon::kDeleteSweep);
-    std::vector<Item> items;
+    frame.Header(kWipe, "Wipe", "Pick what to erase", Icon::kDeleteSweep, Shape::kTriangle);
+    frame.Label("Quick clean");
+    std::vector<Item> quick;
     if (DataReadable() && !DataReadOnly()) {
-      items.push_back({ Icon::kMemory, "Dalvik / ART cache", "Rebuilt on next boot",
+      quick.push_back({ Icon::kMemory, "App cache", "Rebuilt on the next start",
                         [&] { dalvik = !dalvik; }, dalvik });
+    } else {
+      quick.push_back({ Icon::kLock, "App cache", "Needs unlocked storage with Allow changes",
+                        [&] { MountPage(app); }, std::nullopt, nullptr, false, &kTerminal });
     }
     if (volume_for_mount_point("/cache")) {
-      items.push_back({ Icon::kCached, "Cache", "Temporary files", [&] { cache = !cache; }, cache });
+      quick.push_back({ Icon::kCached, "Cache", "Temporary files", [&] { cache = !cache; }, cache });
     }
+    frame.List(kWipe, quick);
+    std::vector<Item> images;
     if (app.trusted && Formattable(android::fs_mgr::GetSystemRoot())) {
-      items.push_back(
-          { Icon::kAndroid, "System", "Removes the ROM", [&] { system = !system; }, system });
+      images.push_back({ Icon::kAndroid, "System", "Removes the installed system",
+                         [&] { system = !system; }, system });
     }
     if (app.trusted && Formattable("/vendor")) {
-      items.push_back({ Icon::kInventory2, "Vendor", "Removes vendor files",
-                        [&] { vendor = !vendor; }, vendor });
+      images.push_back({ Icon::kInventory2, "Vendor", "Removes vendor files",
+                         [&] { vendor = !vendor; }, vendor });
     }
-    items.push_back({ Icon::kWarning, "Format data", "Erases everything, removes encryption",
-                      [&] { FormatData(app, ""); } });
+    if (!images.empty()) {
+      frame.Label("Removes the system");
+      frame.List(kWipe, images);
+    }
+    frame.Label("Start over");
+    std::vector<Item> over;
+    over.push_back({ Icon::kDeleteForever, "Format data", "Erases every app, photo and file",
+                     [&] { FormatData(app, ""); } });
     if (app.trusted) {
-      items.push_back({ Icon::kHealing, "File systems", "Repair, resize or change",
-                        [&] { FileSystemPage(app); } });
+      over.push_back({ Icon::kHealing, "File systems", "Repair, resize or change",
+                       [&] { FileSystemPage(app); } });
     }
-    frame.List(kWipe, items);
-    frame.Bottom(74);
-    frame.Button("Wipe selected", Icon::kDelete, kWipe.accent, kWipe.on_accent, [&] {
-      if (!dalvik && !cache && !system && !vendor) return;
+    frame.List(kWipe, over);
+    bool any = dalvik || cache || system || vendor;
+    frame.Dock(kWipe, { { "Hold to wipe selected", [&] {
       if ((system || vendor) &&
           !app.Confirm("Wipe system partitions?",
-                       "The phone will not boot until you install a ROM again.",
-                       "Hold power for 3 seconds to wipe", Icon::kDeleteForever)) {
+                       "The phone will not start until you install a system again.", "Hold to wipe",
+                       Icon::kDeleteForever)) {
         return;
       }
       *app.save_log = true;
@@ -216,7 +222,7 @@ void WipePage(App& app) {
       if (vendor) ok &= WipePartition(app.ui, "/vendor");
       dalvik = cache = system = vendor = false;
       Done(app, ok, "The selected items were erased.");
-    });
+    }, true, any, 1500 } });
   });
 }
 

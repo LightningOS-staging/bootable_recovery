@@ -5,61 +5,84 @@
 
 namespace lightning {
 
-void Keyboard(Frame& frame, int& layer, std::string& text, const std::function<void()>& enter) {
-  static const char* const kLayers[3][3] = {
-    { "qwertyuiop", "asdfghjkl;", "zxcvbnm./-" },
-    { "QWERTYUIOP", "ASDFGHJKL:", "ZXCVBNM,?_" },
-    { "1234567890", "!@#$%^&*()", "=+|\\'\"<>~`" },
+void Keyboard(Frame& frame, const Tone& tone, int& layer, std::string& text,
+              const std::string& done, const std::function<void()>& enter) {
+  static const char* const kLayers[4][3] = {
+    { "qwertyuiop", "asdfghjkl", "zxcvbnm" },
+    { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" },
+    { "1234567890", "-/:;()$&@\"", ".,?!_|~'" },
+    { "[]{}#%^*+=", "\\<>`-/:;()", ".,?!_|~'" },
   };
-  float key = (frame.width - 36) / 10;
-  auto press = [&frame](const Rect& rect, const std::string& label, std::function<void()> action,
-                        Color color) {
-    frame.canvas.Round(rect, 10, color);
-    frame.canvas.TextCentered(rect.x + rect.w / 2, rect.y + 11, label, 15, kText);
-    frame.Add(rect, 10, std::move(action));
+  Canvas& canvas = frame.scene.fixed;
+  frame.dock = kKeyboardHeight;
+  float base = Canvas::Height() - kKeyboardHeight;
+  canvas.Fill({ 0, base, Canvas::Width(), kKeyboardHeight + 1 }, kSurface);
+  float left = frame.left - 9;
+  float width = frame.width + 18;
+  float key = (width - 36) / 10;
+  float y = base + 8;
+  auto press = [&](float x, float w, const std::string& label, Icon icon, bool on,
+                   std::function<void()> action, bool accent = false) {
+    Rect rect{ x, y, w, 46 };
+    Color content = accent ? tone.on_accent : on ? tone.on_container : kText;
+    canvas.Round(rect, 12, accent ? tone.accent : on ? tone.container : kHigh);
+    if (label.empty()) {
+      canvas.DrawIcon(icon, x + w / 2, y + 23, 20, content);
+    } else {
+      float size = label.size() == 1 ? 18 : 14;
+      canvas.TextCentered(x + w / 2, y + 23 - size * 0.65f, label, size, content,
+                          label.size() == 1 ? Font::kRegular : Font::kBold);
+    }
+    frame.Add(rect, 12, std::move(action), false, true);
   };
+  float side = key * 1.5f;
   for (int row = 0; row < 3; ++row) {
     const std::string keys = kLayers[layer][row];
-    for (size_t i = 0; i < keys.size(); ++i) {
-      std::string c(1, keys[i]);
-      press({ frame.left + i * (key + 4), frame.y, key, 42 }, c, [&text, c] { text += c; },
-            kSurface);
+    float x = left + (width - (keys.size() * (key + 4) - 4)) / 2;
+    float cell = key;
+    if (row == 2) {
+      press(left, side, layer < 2 ? "" : layer == 2 ? "#+=" : "123", Icon::kShift, layer == 1,
+            [&layer] { layer ^= 1; });
+      press(left + width - side, side, "", Icon::kBackspace, false, [&text] {
+        if (!text.empty()) text.pop_back();
+      });
+      x = left + side + 6;
+      cell = (width - 2 * side - 12 - 4 * (keys.size() - 1)) / keys.size();
     }
-    frame.y += 46;
+    for (char c : keys) {
+      press(x, cell, std::string(1, c), Icon::kEdit, false, [&layer, &text, c] {
+        text += c;
+        if (layer == 1) layer = 0;
+      });
+      x += cell + 4;
+    }
+    y += 52;
   }
-  float x = frame.left;
-  float unit = (frame.width - 16) / 8;
-  press({ x, frame.y, unit * 2, 44 }, layer == 0 ? "ABC" : layer == 1 ? "123" : "abc",
-        [&layer] { layer = (layer + 1) % 3; }, kHigh);
-  x += unit * 2 + 4;
-  press({ x, frame.y, unit * 3, 44 }, "space", [&text] { text += ' '; }, kSurface);
-  x += unit * 3 + 4;
-  press({ x, frame.y, unit, 44 }, "{}", [&text] { text += "{}"; }, kSurface);
-  x += unit + 4;
-  press({ x, frame.y, unit, 44 }, "del",
-        [&text] {
-          if (!text.empty()) text.pop_back();
-        },
-        kHigh);
-  x += unit + 4;
-  press({ x, frame.y, unit, 44 }, "ok", enter, kHigh);
-  frame.y += 50;
+  float x = left;
+  press(x, side + 14, layer < 2 ? "123" : "abc", Icon::kEdit, false,
+        [&layer] { layer = layer < 2 ? 2 : 0; });
+  x += side + 18;
+  float go = side + 34;
+  press(x, width - side - 22 - go, "space", Icon::kEdit, false, [&text] { text += ' '; });
+  press(left + width - go, go, done, Icon::kEdit, false, enter, true);
 }
 
 std::optional<std::string> App::Prompt(const std::string& title, const std::string& initial,
-                                       bool hidden) {
+                                       bool hidden, const Tone& tone, const std::string& hint) {
   std::string text = initial;
   bool accepted = false;
   int layer = 0;
   Show([&](Frame& frame) {
-    frame.Header(kSettings, title, "Type and press ok", Icon::kEdit);
-    frame.canvas.Round({ frame.left, frame.y, frame.width, 56 }, 28, kSurface);
-    std::string shown = (hidden ? std::string(text.size(), '*') : text) + "_";
+    frame.Header(tone, title, hint, hidden ? Icon::kLock : Icon::kEdit,
+                 hidden ? Shape::kSunny : Shape::kCookie);
+    Rect field{ frame.left, frame.y, frame.width, 56 };
+    frame.canvas.Round(field, 20, kSurface);
+    std::string shown = hidden ? std::string(text.size(), '*') : text;
     while (shown.size() > 1 && Canvas::Measure(shown, 18) > frame.width - 40) shown.erase(0, 1);
-    frame.canvas.Text(frame.left + 20, frame.y + 16, shown, 18, kText);
+    float end = frame.canvas.Text(field.x + 18, field.y + 16, shown, 18, kText);
+    frame.canvas.Round({ field.x + 20 + end, field.y + 16, 2, 24 }, 1, tone.accent);
     frame.y += 66;
-    frame.Bottom(188);
-    Keyboard(frame, layer, text, [this, &accepted] {
+    Keyboard(frame, tone, layer, text, "Done", [this, &accepted] {
       accepted = true;
       Back();
     });

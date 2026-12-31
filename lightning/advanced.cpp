@@ -39,8 +39,7 @@ void SaveLogs(App& app) {
   OwnByMedia(dir + "/recovery.log");
   OwnByMedia(dir + "/kernel.log");
   sync();
-  app.Message(Shape::kSunny, ok ? kBackup : kWipe, ok ? Icon::kSave : Icon::kWarning,
-              ok ? "Logs saved" : "Could not save", ok ? storage->label + "/LightningRecovery" : dir);
+  app.Toast(ok ? "Logs saved to " + storage->label : "Could not save to " + storage->label);
 }
 
 void CopyRecovery(App& app) {
@@ -51,7 +50,7 @@ void CopyRecovery(App& app) {
   if (DeviceSize(source) == 0 || DeviceSize(source) != DeviceSize(target)) return;
   if (!app.Confirm("Flash recovery to both slots?",
                    "This copies the running recovery over the other slot.",
-                   "Hold power for 3 seconds to flash", Icon::kContentCopy)) {
+                   "Hold to flash", Icon::kContentCopy)) {
     return;
   }
   uint64_t size = DeviceSize(source);
@@ -59,7 +58,8 @@ void CopyRecovery(App& app) {
   int last = -1;
   bool ok = WritePartition(source, false, target, "", [&](uint64_t done) {
     int percent = done * 100 / size;
-    if (percent != last) ShowWorking(app, "Copying recovery", other, last = percent);
+    if (percent != last) ShowWorking(app, "Copying recovery", other, last = percent, kMount, Shape::kScallop);
+    return true;
   }, &error);
   app.ResetInput();
   app.Message(Shape::kSunny, ok ? kBackup : kWipe, ok ? Icon::kCheck : Icon::kWarning,
@@ -88,42 +88,64 @@ void AdvancedPage(App& app) {
   android::base::ReadFileToString(torch, &value);
   bool lit = atoi(value.c_str()) > 0;
   app.Show([&](Frame& frame) {
-    frame.Header(kAdvanced, "Advanced", "Tools", Icon::kBuild);
-    std::vector<Item> items;
-    items.push_back({ Icon::kCable, "ADB sideload", "Send a zip from your computer",
-                      [&] { SideloadPage(app); } });
+    frame.Header(kAdvanced, "Advanced", "Tools and logs", Icon::kBuild, Shape::kClover);
+    auto item = [](Icon icon, const Tone& tone, const char* title, const std::string& subtitle,
+                   std::function<void()> action) {
+      return Item{ icon,         title, subtitle, std::move(action), std::nullopt, nullptr, false,
+                   &tone };
+    };
+    auto storage = app.CurrentStorage();
+    frame.Label("Computer");
+    std::vector<Item> computer;
+    computer.push_back(item(Icon::kCable, kAdvanced, "Sideload", "Send a zip over USB",
+                            [&] { SideloadPage(app); }));
     if (android::base::GetProperty("ro.adb.secure.recovery", "") != "0" && app.trusted) {
-      items.push_back({ Icon::kAdb, "Enable ADB", "Shell access from your computer",
-                        [&] { app.Leave(Device::ENABLE_ADB); } });
+      computer.push_back(item(Icon::kAdb, kAdvanced, "Debugging over USB",
+                              "A computer can open a shell", [&] { app.Leave(Device::ENABLE_ADB); }));
     }
-    items.push_back({ Icon::kDescription, "Recovery log", "View", [&] {
-                       std::string log;
-                       android::base::ReadFileToString("/tmp/recovery.log", &log);
-                       app.View("Recovery log", log);
-                     } });
-    items.push_back({ Icon::kBugReport, "Kernel log", "dmesg",
-                      [&] { app.View("Kernel log", KernelLog()); } });
-    items.push_back({ Icon::kSave, "Save logs", "To the selected storage", [&] { SaveLogs(app); } });
+    frame.List(kAdvanced, computer);
+
+    frame.Label("Logs");
+    auto save = [&] { SaveLogs(app); };
+    std::vector<Item> logs;
+    logs.push_back(item(Icon::kDescription, kTerminal, "Recovery log", "What happened since starting",
+                        [&, save] {
+                          std::string log;
+                          android::base::ReadFileToString("/tmp/recovery.log", &log);
+                          app.View("Recovery log", log, save);
+                        }));
+    logs.push_back(item(Icon::kBugReport, kTerminal, "Kernel log", "Hardware and driver messages",
+                        [&, save] { app.View("Kernel log", KernelLog(), save); }));
+    logs.push_back(item(Icon::kSave, kBackup, "Save logs", storage ? storage->label : "", save));
+    frame.List(kAdvanced, logs);
+
+    frame.Label("System");
+    std::vector<Item> system;
     if (app.trusted && !SlotSuffix().empty() && DeviceSize("/dev/block/by-name/recovery_a") &&
         DeviceSize("/dev/block/by-name/recovery_b")) {
-      items.push_back({ Icon::kContentCopy, "Flash current recovery to both slots", "",
-                        [&] { CopyRecovery(app); } });
+      system.push_back(item(Icon::kContentCopy, kMount, "Copy recovery to the other slot", "",
+                            [&] { CopyRecovery(app); }));
     }
+    if (!system.empty()) frame.List(kAdvanced, system);
+
+    frame.Label("More");
+    std::vector<Item> items;
     if (!torch.empty()) {
-      items.push_back({ Icon::kBrightness6, "Flashlight", "",
-                        [&] {
-                          std::string level = "0";
-                          if (!lit) {
-                            android::base::ReadFileToString(
-                                torch.substr(0, torch.rfind('/')) + "/max_brightness", &level);
-                            int maximum = atoi(level.c_str());
-                            level = std::to_string(maximum > 1 ? maximum / 2 : 1);
-                          }
-                          if (android::base::WriteStringToFile(level, torch)) lit = !lit;
-                        },
-                        lit });
+      items.push_back(item(Icon::kFlashlightOn, kFiles, "Flashlight", lit ? "On" : "Off", [&] {
+        std::string level = "0";
+        if (!lit) {
+          android::base::ReadFileToString(torch.substr(0, torch.rfind('/')) + "/max_brightness",
+                                          &level);
+          int maximum = atoi(level.c_str());
+          level = std::to_string(maximum > 1 ? maximum / 2 : 1);
+        }
+        if (android::base::WriteStringToFile(level, torch)) lit = !lit;
+      }));
+      items.back().checked = lit;
+      items.back().toggle = true;
     }
-    items.push_back({ Icon::kList, "Classic menu", "Text menu", [&] { app.Classic(); } });
+    items.push_back(item(Icon::kList, kTerminal, "Classic menu", "Plain text, keys only",
+                         [&] { app.Classic(); }));
     frame.List(kAdvanced, items);
   });
 }

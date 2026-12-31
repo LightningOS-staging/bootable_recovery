@@ -6,13 +6,18 @@
 
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <android-base/file.h>
 #include <android-base/strings.h>
 #include <fs_mgr/roots.h>
+#include <volume_manager/VolumeManager.h>
 
 #include "install/snapshot_utils.h"
 #include "recovery_utils/roots.h"
+
+using android::volmgr::VolumeInfo;
+using android::volmgr::VolumeManager;
 
 namespace lightning {
 
@@ -38,7 +43,31 @@ bool Toggle(const std::string& volume, const std::string& point) {
 
 void MountPage(App& app) {
   app.Show([&](Frame& frame) {
-    frame.Header(kMount, "Mount", "Partitions and storage", Icon::kHardDrive);
+    frame.Header(kMount, "Mount", "What this phone can reach", Icon::kHardDrive, Shape::kScallop);
+    frame.Label("Internal storage");
+    std::vector<Item> data;
+    if (DataReadable() && CanAllowChanges()) {
+      bool allowed = !DataReadOnly();
+      data.push_back({ Icon::kEdit, "Allow changes",
+                       allowed ? "Files can be edited and deleted" : "Read only until you turn this on",
+                       [&app, allowed] {
+                         std::string error = AllowChanges(!allowed);
+                         app.ResetInput();
+                         if (!error.empty()) {
+                           app.Message(Shape::kTriangle, kWipe, Icon::kWarning, "Not changed", error);
+                         }
+                       },
+                       allowed, nullptr, true, &kWipe });
+    } else if (DataReadable()) {
+      data.push_back({ Icon::kSmartphone, "Data", DataReadOnly() ? "Read only" : "Mounted", nullptr });
+    } else {
+      data.push_back({ DataLocked() ? Icon::kLockOpen : Icon::kWarning,
+                       DataLocked() ? "Unlock storage" : "Internal storage",
+                       DataLocked() ? "Asks for your screen lock" : DataHint(),
+                       [&app] { ExplainData(app); }, std::nullopt, nullptr, false, &kInstall });
+    }
+    frame.List(kMount, data);
+
     struct Partition {
       Icon icon;
       const char* title;
@@ -46,47 +75,43 @@ void MountPage(App& app) {
       std::string point;
     };
     const Partition partitions[] = {
-      { Icon::kHardDrive, "Data", "/data", "/data" },
       { Icon::kAndroid, "System", android::fs_mgr::GetSystemRoot(), "/mnt/system" },
       { Icon::kInventory2, "Vendor", "/vendor", "/mnt/vendor" },
       { Icon::kCached, "Cache", "/cache", "/cache" },
     };
+    frame.Label("Partitions");
     std::vector<Item> items;
     for (const auto& partition : partitions) {
       if (!volume_for_mount_point(partition.volume)) continue;
       bool mounted = Mounted(partition.point);
-      std::string state = mounted ? "Mounted at " + partition.point : "Not mounted";
-      if (mounted && partition.point == "/data") state = DataState();
-      items.push_back({ partition.icon, partition.title, state,
+      items.push_back({ partition.icon, partition.title,
+                        mounted ? "Mounted at " + partition.point : "Not mounted",
                         [&app, volume = partition.volume, point = partition.point] {
-                          if (point == "/data" && !Mounted(point) &&
-                              !volume_for_mount_point(point)->metadata_key_dir.empty()) {
-                            ExplainData(app);
-                          } else if (!Toggle(volume, point)) {
-                            app.Message(Shape::kGem, kWipe, Icon::kWarning, "Mount failed", point);
+                          if (!Toggle(volume, point)) {
+                            app.Message(Shape::kTriangle, kWipe, Icon::kWarning, "Mount failed", point);
                           }
                         },
-                        mounted });
+                        mounted, nullptr, true });
     }
     frame.List(kMount, items);
-    auto storage = app.CurrentStorage();
-    std::vector<Item> options;
-    options.push_back({ Icon::kSdCard, "Select storage", storage ? storage->label : "None",
-                        [&] { app.PickStorage(); } });
-    if (DataReadable() && CanAllowChanges()) {
-      bool allowed = !DataReadOnly();
-      options.push_back({ Icon::kWarning, "Allow changes",
-                          allowed ? "Internal storage can be edited" : "Internal storage is read only",
-                          [&app, allowed] {
-                            std::string error = AllowChanges(!allowed);
-                            app.ResetInput();
-                            if (!error.empty()) {
-                              app.Message(Shape::kGem, kWipe, Icon::kWarning, "Not changed", error);
-                            }
-                          },
-                          allowed });
+
+    std::vector<Item> drives;
+    std::vector<VolumeInfo> volumes;
+    VolumeManager::Instance()->getVolumeInfo(volumes);
+    for (const auto& volume : volumes) {
+      if (!volume.mMountable) continue;
+      bool mounted = Mounted(volume.mPath);
+      drives.push_back({ Icon::kUsb, volume.mLabel,
+                         mounted ? "Turn off before you unplug it" : "Safe to remove",
+                         [&app, id = volume.mId, mounted] {
+                           if (!SetDrive(id, !mounted)) app.Toast("The drive is busy");
+                         },
+                         mounted, nullptr, true, &kBackup });
     }
-    frame.List(kMount, options);
+    if (!drives.empty()) {
+      frame.Label("Drives");
+      frame.List(kMount, drives);
+    }
   });
 }
 

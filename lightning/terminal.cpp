@@ -52,10 +52,30 @@ void TerminalPage(App& app) {
   std::deque<std::string> output;
   int layer = 0;
   float back = 0;
+  std::vector<std::string> history;
+  size_t recall = 0;
   app.Show([&](Frame& frame) {
-    frame.Header(kTerminal, "Terminal", "Root shell, commands stop after 60 s", Icon::kTerminal);
-    float height = std::max(180.0f, Canvas::Height() - frame.y - 212);
-    frame.canvas.Round({ frame.left, frame.y, frame.width, height }, 24, kBlack);
+    Canvas& bar = frame.scene.fixed;
+    frame.top = 116;
+    bar.Round({ 0, 0, Canvas::Width(), frame.top }, 0, 40, kTerminal.container);
+    frame.scene.status = kTerminal.on_container;
+    auto button = [&](float x, Icon icon, bool navigation, std::function<void()> action) {
+      Rect rect{ x, 52, 48, 48 };
+      bar.Round(rect, 24, kTerminal.glass);
+      bar.DrawIcon(icon, x + 24, 76, 24, kTerminal.on_container);
+      frame.Add(rect, 24, std::move(action), navigation, true);
+    };
+    button(frame.left + 4, Icon::kArrowBack, true, [&] { app.Back(); });
+    bar.Text(frame.left + 64, 60, "Terminal", 26, kTerminal.on_container, Font::kTitle);
+    button(frame.left + frame.width - 104, Icon::kHistory, false, [&] {
+      if (history.empty()) return;
+      recall = recall ? recall - 1 : history.size() - 1;
+      command = history[recall];
+    });
+    button(frame.left + frame.width - 52, Icon::kMop, false, [&] { output.clear(); });
+    frame.y = frame.top + 10;
+    float height = std::max(120.0f, Canvas::Height() - frame.y - kKeyboardHeight - 8);
+    frame.canvas.Round({ frame.left - 4, frame.y, frame.width + 8, height }, 24, kBlack);
     size_t columns = std::max(1.0f, (frame.width - 28) / Canvas::Measure("m", 12, Font::kMono));
     std::vector<std::string> lines;
     auto wrap = [&](std::string line) {
@@ -74,18 +94,18 @@ void TerminalPage(App& app) {
     frame.pan_area = { frame.left, frame.y, frame.width, height };
     frame.pan = [&](float dy) { back += dy; };
     for (size_t i = first; i < std::min(lines.size(), first + rows); ++i) {
-      frame.canvas.Text(frame.left + 14, y, lines[i], 12, Rgb(0xd7e2ff), Font::kMono);
+      frame.canvas.Text(frame.left + 14, y, lines[i], 12, kConsole, Font::kMono);
       y += 17;
     }
-    frame.y += height + 10;
-    Keyboard(frame, layer, command, [&] {
+    Keyboard(frame, kTerminal, layer, command, "Run", [&] {
       if (command.empty()) return;
+      history.push_back(command);
+      recall = history.size();
       output.push_back(cwd + " # " + command);
       Execute(command, cwd, output);
       command.clear();
       back = 0;
     });
-    frame.stick_to_end = true;
   });
 }
 
