@@ -13,6 +13,7 @@
 #include <filesystem>
 
 #include <android-base/file.h>
+#include <android-base/properties.h>
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
@@ -21,7 +22,9 @@
 #include "install/fuse_install.h"
 #include "install/install.h"
 #include "otautil/package.h"
+#include "otautil/sysutil.h"
 #include "partitions.h"
+#include "recovery_utils/roots.h"
 
 namespace fs = std::filesystem;
 
@@ -242,6 +245,8 @@ void Flash(App& app, std::vector<std::string>& queue, bool reboot) {
     InstallResult result = INSTALL_CORRUPT;
     if (!app.settings.check_signature || SignatureAccepted(app, queue[i])) {
       DrawInstalling(app, name, i, count);
+      std::string error;
+      if (!ReleaseSystem(&error)) app.ui->Print("%s\n", error.c_str());
       app.ui->SetSideloadAutoReboot(i + 1 == count);
       result = InstallWithFuseFromPath(queue[i], app.device);
     }
@@ -321,6 +326,11 @@ InstallResult Sideload(Device* device, Device::BuiltinAction* reboot_action, boo
 }
 
 void SideloadPage(App& app) {
+  std::string error;
+  if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false) && !ReleaseSystem(&error)) {
+    Reboot("sideload");
+    return;
+  }
   Device::BuiltinAction reboot_action = Device::NO_ACTION;
   InstallResult result = ReceiveSideload(app, &reboot_action);
   if (result == INSTALL_NONE) return;
@@ -352,7 +362,9 @@ void InstallPage(App& app) {
       items.push_back({ Icon::kFolderOpen, "Up one folder", "",
                         [&] { dir = fs::path(dir).parent_path(); } });
     }
+    bool found = false;
     for (const auto& entry : ListImages(dir)) {
+      found |= !entry.directory;
       bool zip = android::base::EndsWithIgnoreCase(entry.name, ".zip");
       items.push_back({ entry.directory ? Icon::kFolder : zip ? Icon::kFolderZip : Icon::kAlbum,
                         entry.name, entry.directory ? "Folder" : HumanSize(entry.size),
@@ -370,7 +382,8 @@ void InstallPage(App& app) {
                         } });
     }
     frame.List(kInstall, items);
-    for (const auto& line : Canvas::Wrap(DataHint(), frame.width - 16, 13)) {
+    std::string hint = found ? "" : "No zip or img files in this folder. Other files are in Files.\n";
+    for (const auto& line : Canvas::Wrap(hint + DataHint(), frame.width - 16, 13)) {
       frame.canvas.Text(frame.left + 8, frame.y, line, 13, kDim);
       frame.y += 20;
     }

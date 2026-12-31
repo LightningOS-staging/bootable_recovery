@@ -34,6 +34,7 @@
 #include <android-base/logging.h>
 #include <android-base/properties.h>
 #include <android-base/stringprintf.h>
+#include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 #include <blkid/blkid.h>
 #include <ext4_utils/ext4_utils.h>
@@ -468,6 +469,10 @@ int setup_install_mounts() {
       continue;
     }
 
+    if (android::base::StartsWith(entry.mount_point, "/mnt/vendor/")) {
+      continue;
+    }
+
     if (entry.mount_point == "/data" &&
         mount(nullptr, "/data", nullptr, MS_REMOUNT | MS_RDONLY, nullptr) == 0) {
       continue;
@@ -525,4 +530,21 @@ bool dm_find_system() {
 bool logical_partitions_mapped() {
   return android::fs_mgr::LogicalPartitionsMapped() || logical_partitions_auto_mapped ||
       dm_find_system();
+}
+
+bool unmap_logical_partitions() {
+  auto metadata = android::fs_mgr::ReadCurrentMetadata("/dev/block/by-name/" +
+                                                       fs_mgr_get_super_partition_name());
+  if (!metadata) return false;
+  for (const auto& partition : metadata->partitions) {
+    std::string name = android::fs_mgr::GetPartitionName(partition);
+    if (DeviceMapper::Instance().GetState(name) != DmDeviceState::INVALID &&
+        !android::fs_mgr::DestroyLogicalPartition(name)) {
+      LOG(ERROR) << "Failed to unmap " << name;
+      return false;
+    }
+  }
+  logical_partitions_auto_mapped = false;
+  load_volume_table();
+  return !logical_partitions_mapped();
 }
