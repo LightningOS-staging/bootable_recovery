@@ -77,7 +77,7 @@ static_assert(kRecoveryApiVersion == RECOVERY_API_VERSION, "Mismatching recovery
 
 // Default allocation of progress bar segments to operations
 static constexpr int VERIFICATION_PROGRESS_TIME = 60;
-static constexpr float VERIFICATION_PROGRESS_FRACTION = 0.25;
+static constexpr float VERIFICATION_PROGRESS_FRACTION = 0.0;
 // The charater used to separate dynamic fingerprints. e.x. sargo|aosp-sargo
 #define FINGERPRING_SEPARATOR "|"
 static constexpr auto&& RELEASE_KEYS_TAG = "release-keys";
