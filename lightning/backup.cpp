@@ -3,6 +3,7 @@
 
 #include "app.h"
 
+#include <ctype.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <time.h>
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <set>
 
 #include <android-base/file.h>
 #include <android-base/parseint.h>
@@ -60,6 +62,49 @@ const Group* GroupOf(const std::string& name) {
   return nullptr;
 }
 
+Icon PartIcon(const std::string& name) {
+  const Group* group = GroupOf(name);
+  return group ? group->icon : Icon::kMemory;
+}
+
+bool DeviceOnly(const std::string& name) {
+  const Group* group = GroupOf(name);
+  return !group || group->device_only;
+}
+
+bool PartitionName(const std::string& name) {
+  return !name.empty() && std::all_of(name.begin(), name.end(), [](unsigned char c) {
+    return isalnum(c) || c == '_' || c == '-';
+  });
+}
+
+std::vector<std::pair<std::string, uint64_t>> OtherPartitions() {
+  std::vector<std::pair<std::string, uint64_t>> partitions;
+  const std::string suffix = SlotSuffix();
+  std::set<std::string> seen;
+  std::error_code ec;
+  for (fs::directory_iterator it("/dev/block/by-name", ec), end; !ec && it != end; it.increment(ec)) {
+    std::string name = it->path().filename();
+    std::error_code item;
+    std::string device = fs::canonical(it->path(), item).filename();
+    if (item || name == "userdata" || !fs::exists("/sys/class/block/" + device + "/partition", item)) {
+      continue;
+    }
+    if (!suffix.empty() && android::base::EndsWith(name, suffix)) {
+      name.resize(name.size() - suffix.size());
+    }
+    if (GroupOf(name) || !PartitionName(name) || !seen.insert(name).second) continue;
+    if (uint64_t size = DeviceSize(it->path())) partitions.emplace_back(name, size);
+  }
+  std::sort(partitions.begin(), partitions.end());
+  return partitions;
+}
+
+bool OtherSlot(const std::string& name) {
+  const std::string suffix = SlotSuffix();
+  return !suffix.empty() && android::base::EndsWith(name, suffix == "_a" ? "_b" : "_a");
+}
+
 struct Part {
   std::string name;
   uint64_t size;
@@ -97,7 +142,7 @@ std::optional<Manifest> ReadManifest(const std::string& dir) {
     if (android::base::StartsWith(line, "part=")) {
       auto fields = android::base::Split(line.substr(5), " ");
       Part part;
-      if (fields.size() != 3 || !GroupOf(fields[0]) ||
+      if (fields.size() != 3 || !PartitionName(fields[0]) ||
           !android::base::ParseUint(fields[1], &part.size) || fields[2].size() != 64) {
         return std::nullopt;
       }
@@ -265,11 +310,15 @@ void RunRestore(App& app, const std::string& dir, const Manifest& manifest) {
   std::string names;
   bool logical = false;
   bool device_only = false;
+  bool firmware = false;
+  bool super = false;
   for (const auto& part : manifest.parts) {
     names += (names.empty() ? "" : ", ") + part.name;
     const Group* group = GroupOf(part.name);
-    logical |= group->logical;
-    device_only |= group->device_only;
+    logical |= group && group->logical;
+    device_only |= DeviceOnly(part.name);
+    firmware |= !group;
+    super |= part.name == "super";
   }
   if (device_only && (manifest.serial.empty() ||
                       manifest.serial != android::base::GetProperty("ro.boot.serialno", ""))) {
@@ -277,13 +326,21 @@ void RunRestore(App& app, const std::string& dir, const Manifest& manifest) {
                   "Modem and calibration data only restore to the phone they came from.");
   }
   if (manifest.files) names += (names.empty() ? "" : ", ") + std::string("internal storage files");
-  std::string warning = device_only ? " Bad modem data can stop calls and mobile data." : "";
+  std::string warning = firmware ? " Wrong firmware can stop this phone from starting at all."
+                        : device_only ? " Bad modem data can stop calls and mobile data."
+                                      : "";
   if (!app.Confirm("Restore this backup?", "Overwrites " + names + "." + warning,
-                   "Hold to restore", Icon::kRestore, kRestore, Shape::kFlower)) {
+                   "Hold to restore", Icon::kRestore, firmware ? kWipe : kRestore,
+                   firmware ? Shape::kTriangle : Shape::kFlower)) {
     return;
   }
   std::string error;
+  if (logical && super) {
+    return Result(app, false, "Pick one or the other",
+                  "The super partition already holds the system and vendor images.");
+  }
   if (logical && !MapLogical(&error)) return Result(app, false, "Restore failed", error);
+  if (super && !ReleaseSystem(&error)) return Result(app, false, "Restore failed", error);
 
   std::vector<std::string> devices;
   for (const auto& part : manifest.parts) {
@@ -336,9 +393,42 @@ std::optional<Storage> BackupStorage(App& app) {
   return std::nullopt;
 }
 
+void PartitionPage(App& app, std::set<std::string>& chosen) {
+  const auto partitions = OtherPartitions();
+  app.Show([&](Frame& frame) {
+    frame.Header(kBackup, "More partitions", "Everything this phone has", Icon::kMemory,
+                 Shape::kCookie);
+    for (bool other : { false, true }) {
+      std::vector<Item> items;
+      for (const auto& [name, size] : partitions) {
+        if (OtherSlot(name) != other) continue;
+        items.push_back({ Icon::kMemory, name, HumanSize(size),
+                          [&chosen, name] {
+                            if (!chosen.erase(name)) chosen.insert(name);
+                          },
+                          chosen.count(name) > 0 });
+      }
+      if (items.empty()) continue;
+      frame.Label(other ? "Other slot" : "This slot");
+      frame.List(kBackup, items);
+    }
+    frame.Note("These only restore to this same phone, and stay off in a restore until you pick them. "
+               "Your apps and files are not a partition here, use Internal storage files.");
+    bool all = true;
+    for (const auto& part : partitions) all &= part.first == "super" || chosen.count(part.first);
+    frame.Dock(kBackup, { { all ? "Select none" : "Select all", [&, all] {
+      chosen.clear();
+      if (all) return;
+      for (const auto& part : partitions) {
+        if (part.first != "super") chosen.insert(part.first);
+      }
+    } }, { "Done", [&] { app.Back(); }, true } });
+  });
+}
+
 void BackupDetails(App& app, const std::string& dir, const Manifest& manifest) {
   std::vector<bool> chosen;
-  for (const auto& part : manifest.parts) chosen.push_back(!GroupOf(part.name)->device_only);
+  for (const auto& part : manifest.parts) chosen.push_back(!DeviceOnly(part.name));
   bool files = manifest.files && manifest.parts.empty();
   std::string name = fs::path(dir).filename();
   app.Show([&](Frame& frame) {
@@ -349,7 +439,7 @@ void BackupDetails(App& app, const std::string& dir, const Manifest& manifest) {
     bool any = files;
     for (size_t i = 0; i < manifest.parts.size(); ++i) {
       any |= chosen[i];
-      items.push_back({ GroupOf(manifest.parts[i].name)->icon, manifest.parts[i].name,
+      items.push_back({ PartIcon(manifest.parts[i].name), manifest.parts[i].name,
                         HumanSize(manifest.parts[i].size), [&, i] { chosen[i] = !chosen[i]; },
                         static_cast<bool>(chosen[i]) });
     }
@@ -416,6 +506,7 @@ void BackupPage(App& app) {
   bool selected[std::size(kGroups)] = { true };
   bool files = false;
   bool gzip = true;
+  std::set<std::string> others;
   std::string name = Stamp();
   app.Show([&](Frame& frame) {
     auto storage = BackupStorage(app);
@@ -455,6 +546,16 @@ void BackupPage(App& app) {
       items.push_back({ Icon::kLock, "Internal storage files", "Unlock storage first",
                         [&] { ExplainData(app); }, std::nullopt, nullptr, false, &kInstall });
     }
+    uint64_t extra = 0;
+    for (const auto& partition : others) {
+      if (auto device = PartitionDevice(partition)) extra += DeviceSize(*device);
+    }
+    items.push_back({ Icon::kMemory, "More partitions",
+                      others.empty() ? "Modem, firmware and all the others"
+                                     : std::to_string(others.size()) + " selected, " + HumanSize(extra),
+                      [&] { PartitionPage(app, others); } });
+    total += extra;
+    any |= !others.empty();
     frame.List(kBackup, items);
     frame.Label("Options");
     std::vector<Item> options;
@@ -477,6 +578,7 @@ void BackupPage(App& app) {
         partitions.insert(partitions.end(), kGroups[i].partitions.begin(),
                           kGroups[i].partitions.end());
       }
+      partitions.insert(partitions.end(), others.begin(), others.end());
       RunBackup(app, *storage, name, partitions, logical, files && can_files, gzip);
       name = Stamp();
     }, true, any } });
