@@ -216,6 +216,7 @@ class App {
   size_t Menu(const std::vector<std::string>& headers, const std::vector<std::string>& items);
   bool NextTouch(Touch* touch);
   bool Hold(std::shared_ptr<const Scene> scene, float scroll, const Hit& hit, bool keys);
+  void Screenshot();
   void Buzz();
 
   std::optional<Device::BuiltinAction> leave_;

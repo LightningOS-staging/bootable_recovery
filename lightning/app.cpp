@@ -611,6 +611,22 @@ bool App::Hold(std::shared_ptr<const Scene> scene, float scroll, const Hit& hit,
   return false;
 }
 
+void App::Screenshot() {
+  auto storage = CurrentStorage();
+  if (!storage || access(storage->path.c_str(), W_OK) != 0) return Toast("Choose a storage you can write to");
+  std::string dir = storage->path + "/LightningRecovery";
+  mkdir(dir.c_str(), 0775);
+  OwnByMedia(dir);
+  char name[40];
+  time_t now = time(nullptr);
+  tm local;
+  localtime_r(&now, &local);
+  strftime(name, sizeof(name), "/screen-%Y%m%d-%H%M%S.png", &local);
+  bool saved = Canvas::SaveScreen(dir + name);
+  OwnByMedia(dir + name);
+  Toast(saved ? "Screenshot saved to " + storage->label : "Screenshot failed");
+}
+
 void App::Show(const Builder& build) {
   bool open = true;
   pages_.push_back(&open);
@@ -711,6 +727,11 @@ void App::Show(const Builder& build) {
 
     if (event.type() == RecoveryUI::EventType::KEY && event.key() != KEY_REFRESH) {
       toast_.clear();
+      if ((event.key() == KEY_VOLUMEUP && ui->IsKeyPressed(KEY_VOLUMEDOWN)) ||
+          (event.key() == KEY_VOLUMEDOWN && ui->IsKeyPressed(KEY_VOLUMEUP))) {
+        Screenshot();
+        continue;
+      }
       int action = device->HandleMenuKey(event.key(), true);
       int step = 0;
       if (action == Device::kHighlightUp) step = -1;
