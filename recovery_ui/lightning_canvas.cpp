@@ -176,6 +176,10 @@ int Px(float dp) {
 
 }  // namespace
 
+bool Canvas::SaveScreen(const std::string& path) {
+  return gr_save_screen(path);
+}
+
 bool Canvas::LoadAssets() {
   if (g_icons) return true;
   const std::pair<const char*, const FontMetrics*> fonts[] = {

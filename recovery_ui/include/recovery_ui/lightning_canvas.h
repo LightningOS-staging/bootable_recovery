@@ -37,6 +37,7 @@ enum class Shape { kCookie, kSunny, kFlower, kClover, kScallop, kTriangle };
 class Canvas {
  public:
   static bool LoadAssets();
+  static bool SaveScreen(const std::string& path);
   static float Unit();
   static float Width();
   static float Height();

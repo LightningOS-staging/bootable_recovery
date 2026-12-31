@@ -133,6 +133,7 @@ int gr_overscan_offset_y();
 GRRotation gr_touch_rotation();
 
 void gr_flip();
+bool gr_save_screen(const std::string& path);
 void gr_fb_blank(bool blank);
 void gr_fb_blank(bool blank, int index);
 bool gr_has_multiple_connectors();
