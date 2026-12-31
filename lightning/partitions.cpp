@@ -17,12 +17,14 @@
 #include <vector>
 
 #include <android-base/file.h>
+#include <android-base/logging.h>
 #include <android-base/properties.h>
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 #include <openssl/sha.h>
 
+#include "decrypt.h"
 #include "recovery_utils/roots.h"
 
 namespace lightning {
@@ -31,8 +33,7 @@ std::string SlotSuffix() {
   return android::base::GetProperty("ro.boot.slot_suffix", "");
 }
 
-bool MapLogical(std::string* error) {
-  if (!android::base::GetBoolProperty("ro.boot.dynamic_partitions", false)) return true;
+static bool NoPendingUpdate(std::string* error) {
   if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false)) {
     if (ensure_path_mounted("/metadata") != 0) {
       *error = "Cannot read the update state on /metadata.";
@@ -46,9 +47,49 @@ bool MapLogical(std::string* error) {
       return false;
     }
   }
+  return true;
+}
+
+bool MapLogical(std::string* error) {
+  if (!android::base::GetBoolProperty("ro.boot.dynamic_partitions", false)) return true;
+  if (!NoPendingUpdate(error)) return false;
   if (!logical_partitions_mapped()) map_logical_partitions();
   usleep(500 * 1000);
   return true;
+}
+
+static bool UnmountSystem() {
+  std::string mounts;
+  if (!android::base::ReadFileToString("/proc/self/mounts", &mounts)) return false;
+  auto lines = android::base::Split(mounts, "\n");
+  bool ok = true;
+  for (auto line = lines.rbegin(); line != lines.rend(); ++line) {
+    auto fields = android::base::Split(*line, " ");
+    if (fields.size() < 2 || fields[1] == "/data" ||
+        !android::base::StartsWith(fields[0], "/dev/block/")) {
+      continue;
+    }
+    std::error_code ec;
+    std::string device = std::filesystem::canonical(fields[0], ec);
+    if (!android::base::StartsWith(device, "/dev/block/dm-")) continue;
+    if (umount(fields[1].c_str()) != 0) {
+      PLOG(WARNING) << "Failed to unmount " << fields[1];
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+bool ReleaseSystem(std::string* error) {
+  if (!logical_partitions_mapped()) return true;
+  if (!NoPendingUpdate(error)) return false;
+  ReleaseKeyServices();
+  for (int i = 0; i < 50; ++i) {
+    if (UnmountSystem() && unmap_logical_partitions()) return true;
+    usleep(100 * 1000);
+  }
+  *error = "The system partitions are in use. Reboot recovery and try again.";
+  return false;
 }
 
 std::optional<std::string> PartitionDevice(const std::string& name) {

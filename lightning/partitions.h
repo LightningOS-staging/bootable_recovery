@@ -18,6 +18,7 @@ using Progress = std::function<void(uint64_t)>;
 
 std::string SlotSuffix();
 bool MapLogical(std::string* error);
+bool ReleaseSystem(std::string* error);
 std::optional<std::string> PartitionDevice(const std::string& name);
 std::string DeviceLabel(const std::string& device);
 uint64_t DeviceSize(const std::string& path);

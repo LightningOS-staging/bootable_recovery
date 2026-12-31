@@ -64,4 +64,6 @@ bool HasCache();
 
 void map_logical_partitions();
 
+bool unmap_logical_partitions();
+
 bool logical_partitions_mapped();
